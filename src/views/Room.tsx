@@ -760,7 +760,7 @@ function Turn({ who, e, t, piece, text, grouped, still, doing = '', helper, prio
   const work = useLeaving(t)
   return (
     <Ev id={piece === 'mid' || piece === 'tail' ? undefined : e?.id} mark={<Mark seed={a.mark} size={16} active={!!t} />} grouped={grouped || piece === 'mid'} className={`turn${t ? ' live' : ''}`} still={still} who={a.short}>
-      {!grouped && piece !== 'mid' && <div className="who"><b className="name">{a.short}</b>{e && <span className="when">{clock(e.at)}</span>}</div>}
+      {!grouped && piece !== 'mid' && <div className="who"><b className="name">{a.short}</b>{e?.kind === 'say' && e.seat && <span className="seattag">on {e.seat}</span>}{e && <span className="when">{clock(e.at)}</span>}</div>}
       {raw.trim() && <Rich text={shown} caret={writing} flowing={flowing} prior={prior} plan={plan} />}
       {!words && e?.error && <div className={`err${e.error === 'Stopped' ? ' soft' : ''}`}>{e.error === 'Stopped' ? 'Stopped' : e.error}{e.error !== 'Stopped' && <button className="reportbtn" onClick={() => openReport({ context: `${a.short}: ${e.error}` })}>Report this</button>}</div>}
       {!words && <Acts acts={(t ?? e)?.acts ?? []} live={!!t} />}

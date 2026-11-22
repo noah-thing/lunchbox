@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { Access, AgentInfo, Env, Flow, FlowState, Kind, Ledger, Pack, RoomSummary, Settings, Skill, Spent, PlanLimits } from '../../shared/types'
+import type { Access, AgentInfo, Env, Flow, FlowState, Kind, Ledger, Pack, RoomSummary, Settings, Skill, Spent, PlanLimits, Stack } from '../../shared/types'
 
 import { prune } from './drafts'
 
@@ -44,12 +44,13 @@ type State = {
   packs: Pack[]
   flows: Flow[]
   running: FlowState[]
+  stacks: Stack[]
   loaded: boolean
 }
 
 let state: State = {
   env: EMPTY.env as Env,
-  agents: [], rooms: [], ledger: null, limits: {}, skills: [], packs: [], flows: [], running: [], loaded: false,
+  agents: [], rooms: [], ledger: null, limits: {}, skills: [], packs: [], flows: [], running: [], stacks: [], loaded: false,
   settings: { models: {}, budgets: {}, disabled: [], notify: true, defaultCrew: [] },
 }
 const subs = new Set<() => void>()
@@ -80,6 +81,8 @@ export function boot() {
     // Saved in another window.
     desk.on('settings', (settings) => settings && set({ settings }))
     desk.on('packs', (packs) => set({ packs: packs ?? [] }))
+    desk.on('stacks', (stacks) => set({ stacks: stacks ?? [] }))
+    desk.call('stacks').then((stacks) => stacks && set({ stacks }), () => {})
     // One part failing to load must not leave the app on its loading screen for good: the rest
     // opens, and that part starts empty.
     const [env, agents, rooms, settings, ledger, skills, packs, flows] = await Promise.all(
@@ -183,3 +186,6 @@ export function unavailable(a: AgentInfo, s: State = state): string | null {
   if (budget > 0 && (s.ledger?.today[a.id]?.cost ?? 0) >= budget) return 'Over today’s budget'
   return null
 }
+
+// The stack an agent's accounts are in, when it has more than one.
+export const stackFor = (agent: string, list = state.stacks) => list.find((s) => s.agent === agent && s.accounts.length > 1)

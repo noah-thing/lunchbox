@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { AgentInfo } from '../../shared/types'
+import type { AgentInfo, Stack } from '../../shared/types'
 import { Mark } from './bits'
 import { IconBack, IconChevron } from './icons'
-import { desk, reload, unavailable, useApp } from '../lib/desk'
+import { clock, desk, reason, reload, stackFor, unavailable, useApp } from '../lib/desk'
 
 // Model ids as people say them: claude-fable-5-2 is Fable 5.2, gpt-6-sol is GPT-6 Sol.
 export function modelName(id: string) {
@@ -135,6 +135,7 @@ function Choices({ a, value, back, alone }: { a: AgentInfo; value: string; back:
         <button className="item modelrow quiet" onClick={() => setOther(true)}><span className="grow">Another model by name</span></button>
       )}
       <Effort a={a} model={value} />
+      <Accounts a={a} />
     </div>
   )
 }
@@ -174,7 +175,41 @@ function useLevel(a: AgentInfo, model: string) {
 // What the crew row shows beside an agent: its model, and its effort when one is picked.
 function ChipLabel({ a, model }: { a: AgentInfo; model: string }) {
   const { now } = useLevel(a, model)
-  return <><span className="chipmodel">{model ? modelName(model) : now ? 'Default' : 'Default model'}</span>{now && <span className="chiplevel">{LEVEL_NAMES[now] ?? now}</span>}</>
+  const stack = useApp((s) => stackFor(a.id, s.stacks))
+  const first = stack?.accounts.find((x) => x.id === stack.prefer)
+  return <>
+    <span className="chipmodel">{model ? modelName(model) : now ? 'Default' : 'Default model'}</span>
+    {now && <span className="chiplevel">{LEVEL_NAMES[now] ?? now}</span>}
+    {stack && <span className="chiplevel">{first ? first.label : `${stack.accounts.length} accounts`}</span>}
+  </>
+}
+
+const STYLE: Record<Stack['mode'], string> = { auto: 'Automatic', order: 'In order', even: 'Evenly' }
+
+// Which account an agent with several works on. Automatic leaves it to the stack's style; an
+// account picked here goes first, and the others still carry on when it runs out, so a pick can
+// never leave work waiting.
+function Accounts({ a }: { a: AgentInfo }) {
+  const stack = useApp((s) => stackFor(a.id, s.stacks))
+  if (!stack) return null
+  const set = (prefer: string) => desk.call('stack:rule', stack.id, { prefer }).catch((e: unknown) => desk.call('error:log', reason(e)))
+  const first = stack.accounts.find((x) => x.id === stack.prefer)
+  const next = stack.accounts.find((x) => x.id === stack.next)
+  const state = (x: typeof stack.accounts[number]) => x.off ? 'is paused' : x.broken ? 'needs a look on the Stacks page' : x.kind === 'login' && x.signedIn === false ? 'is not signed in' : x.cooling ? `is back at ${clock(x.cooling)}` : x.used !== undefined ? `has ${Math.round((1 - x.used) * 100)}% left` : ''
+  const kept = first?.only?.length ? first.only.map((f) => f.split(/[\\/]/).filter(Boolean).pop()).join(', ') : ''
+  const line = first
+    ? kept ? `${first.label} goes first in rooms in ${kept}, the folders it is kept to. Other rooms use the rest.` : `${first.label} goes first${state(first) ? ` and ${state(first)}` : ''}. The others carry on when it runs out.`
+    : `${STYLE[stack.mode]}: ${a.short} picks for each turn${next ? `, ${next.label} next` : ''}.`
+  return (
+    <div className="accountset">
+      <div className="efforthead"><b>Account</b><span className="effortname">{first ? first.label : STYLE[stack.mode]}</span></div>
+      <div className="seg acctseg" role="radiogroup" aria-label={`Account for ${a.short}`}>
+        <button role="radio" aria-checked={!first} className={!first ? 'on' : ''} onClick={() => set('')}>Auto</button>
+        {stack.accounts.map((x) => <button key={x.id} role="radio" aria-checked={first?.id === x.id} className={`${first?.id === x.id ? 'on' : ''}${state(x) && !x.used ? ' out' : ''}`} onClick={() => set(x.id)} title={state(x) ? `${x.label} ${state(x)}` : x.plan}>{x.label}</button>)}
+      </div>
+      <p className="effortline">{line}</p>
+    </div>
+  )
 }
 
 // How hard the agent thinks, for the model picked above: a row of steps that fills from the left,

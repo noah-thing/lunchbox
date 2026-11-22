@@ -88,7 +88,7 @@ export type DecideAction =
 // the point it was asked for: mark is how much of that turn's text came before.
 export type Event = { id: string; at: number; inside?: { turn: string; mark: number } } & (
   | { kind: 'you'; text: string; to?: string[]; arena?: boolean; cat?: Category; lead?: string; files?: string[]; from?: 'flow' | 'phone' }
-  | { kind: 'say'; who: string; text: string; acts: Act[]; usage?: Usage; proof?: Proof[]; arena?: string; reply?: string; error?: string; ms?: number; turn?: string }
+  | { kind: 'say'; who: string; text: string; acts: Act[]; usage?: Usage; proof?: Proof[]; arena?: string; reply?: string; error?: string; ms?: number; turn?: string; seat?: string }
   | { kind: 'hands'; from: string; to: string; ask: string; answer: string; acts: Act[]; usage?: Usage; error?: string; ms?: number; via?: 'tool' | 'cli' }
   | { kind: 'image'; by: string; for: string; prompt: string; path: string; size?: string; usage?: Usage }
   | { kind: 'wall'; from: string; to: string; until?: number; reason: string; arena?: string; seats?: [string, string] }
@@ -414,4 +414,5 @@ export type Account = {
   plan?: string
 }
 // next is the account a new room would sit on now.
-export type Stack = { id: string; name: string; agent?: string; kind: 'key' | 'login'; accounts: Account[]; next?: string; signing?: { id: string; url?: string; code?: boolean; error?: string } }
+export type StackMode = 'auto' | 'order' | 'even'
+export type Stack = { id: string; name: string; agent?: string; kind: 'key' | 'login'; accounts: Account[]; mode: StackMode; prefer?: string; next?: string; signing?: { id: string; url?: string; code?: boolean; error?: string } }

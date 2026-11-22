@@ -632,3 +632,5 @@ input[type=number].select{width:64px}
 .stackstart .stackopen{flex-basis:100%}
 .item.danger b{color:var(--bad)}
 @media (max-width:760px){.stackrules{grid-template-columns:1fr 1fr}.stackrules li:nth-child(3){border-left:0}.stackrules li:nth-child(n+3){border-top:1px solid var(--line)}}
+.stackstyle{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.stackstyle .hint{flex:1;min-width:240px}

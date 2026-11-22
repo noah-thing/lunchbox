@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import type { Account, Stack } from '../../shared/types'
+import type { Account, Stack, StackMode } from '../../shared/types'
 import { Loader, Mark, Meter } from '../ui/bits'
 import { Menu } from '../ui/Access'
 import { IconMore, IconPlus } from '../ui/icons'
@@ -8,6 +8,12 @@ import type { View } from '../App'
 
 // Several accounts behind one agent. Each stack is a list of seats; the router in electron/stack.ts
 // decides which seat a turn takes, and this page shows that decision as it stands.
+
+const STYLES: { id: StackMode; name: string; line: string }[] = [
+  { id: 'auto', name: 'Automatic', line: 'Stays with a room, spreads work that runs at once, spends what resets first.' },
+  { id: 'order', name: 'In order', line: 'Uses the first account until it runs out, then the next. Reorder in each menu.' },
+  { id: 'even', name: 'Evenly', line: 'Uses whichever account has been used least, so all of them drain together.' },
+]
 
 const WHAT: Record<string, { add: string; person: string; hint?: string }> = {
   'login:codex': { add: 'Add a ChatGPT account', person: 'ChatGPT account' },
@@ -52,6 +58,7 @@ export function Stacks({ go, say }: { go: (v: View) => void; say: (t: string) =>
           <li><b>Spends first</b><span>Allowance that resets soonest is used before it is lost.</span></li>
           <li><b>Carries on</b><span>At a limit, the next account takes over with the same memory.</span></li>
         </ol>
+        <p className="hint rise" style={{ '--i': 2 } as CSSProperties}>That is Automatic. Each agent can also go In order or Evenly, and an account picked in the model menu goes first while the rest stay behind it as backup. Every account gets the same settings, skills, rules and tools as your own.</p>
 
         {live.map((s, i) => (
           <StackCard key={s.id} stack={s} i={i + 3} adding={adding === s.id} setAdding={(on) => setAdding(on ? s.id : null)} say={say} />
@@ -86,14 +93,27 @@ function StackCard({ stack, i, adding, setAdding, say }: { stack: Stack; i: numb
     <section className="group rise" style={{ '--i': i } as CSSProperties}>
       <h2>
         <span className="stackname"><Mark seed={agentOf(stack.agent ?? '', agents).mark} size={14} />{stack.name}</span>
-        <span className="quiet">{stack.accounts.length} account{stack.accounts.length === 1 ? '' : 's'}{next ? ` · a new room sits on ${next.label}` : stack.accounts.length === 1 ? ' · add one more to stack' : ''}</span>
+        <span className="quiet">{stack.accounts.length} account{stack.accounts.length === 1 ? '' : 's'}{next ? ` · the next turn goes to ${next.label}` : stack.accounts.length === 1 ? ' · add one more to stack' : ''}</span>
         {!adding && !signing && <button className="btn small quiet" onClick={() => setAdding(true)}><IconPlus />{what?.add ?? 'Add a key'}</button>}
       </h2>
+      {stack.accounts.length > 1 && <Style stack={stack} say={say} />}
       <div className="settings">
         {stack.accounts.map((a, n) => <AccountRow key={a.id} stack={stack} a={a} n={n} say={say} />)}
         {signing ? <Signing stack={stack} say={say} /> : adding && (stack.kind === 'key' ? <AddKey stack={stack} done={() => setAdding(false)} say={say} /> : <AddLogin stack={stack} done={() => setAdding(false)} say={say} />)}
       </div>
     </section>
+  )
+}
+
+function Style({ stack, say }: { stack: Stack; say: (t: string) => void }) {
+  const now = STYLES.find((x) => x.id === stack.mode) ?? STYLES[0]
+  const first = stack.accounts.find((a) => a.id === stack.prefer)
+  const set = (mode: StackMode) => desk.call('stack:rule', stack.id, { mode }).catch((e: unknown) => say(reason(e)))
+  return (
+    <div className="stackstyle">
+      <div className="seg">{STYLES.map((x) => <button key={x.id} className={x.id === stack.mode ? 'on' : ''} onClick={() => set(x.id)}>{x.name}</button>)}</div>
+      <span className="hint">{first ? `${first.label} goes first, picked in the model menu. Then: ${now.line.charAt(0).toLowerCase()}${now.line.slice(1)}` : now.line}</span>
+    </div>
   )
 }
 
@@ -129,7 +149,7 @@ function AccountRow({ stack, a, n, say }: { stack: Stack; a: Account; n: number;
       <span className="grow">
         {naming
           ? <Rename value={a.label} done={(label) => { setNaming(false); if (label && label !== a.label) call('stack:update', { label }) }} />
-          : <b onDoubleClick={() => setNaming(true)} title="Double click to rename">{a.label}{a.id === 'main' && <em className="maintag">Own</em>}</b>}
+          : <b onDoubleClick={() => setNaming(true)} title="Double click to rename">{a.label}{a.id === 'main' && <em className="maintag">Own</em>}{stack.prefer === a.id && <em className="maintag">First</em>}</b>}
         <span className="mono">{sub || (a.kind === 'login' ? 'Checking who is signed in' : '')}</span>
         {!!a.only?.length && <span className="seatonly">Only in {a.only.map(where).join(', ')}</span>}
       </span>
@@ -144,6 +164,11 @@ function AccountRow({ stack, a, n, say }: { stack: Stack; a: Account; n: number;
         {(close) => (
           <>
             <button className="item" onClick={() => { close(); setNaming(true) }}><span className="grow"><b>Rename</b></span></button>
+            {stack.accounts.length > 1 && (stack.prefer === a.id
+              ? <button className="item" onClick={() => { close(); desk.call('stack:rule', stack.id, { prefer: '' }) }}><span className="grow"><b>Stop going first</b><span>Back to {STYLES.find((x) => x.id === stack.mode)?.name ?? 'Automatic'}</span></span></button>
+              : <button className="item" onClick={() => { close(); desk.call('stack:rule', stack.id, { prefer: a.id }) }}><span className="grow"><b>Use first</b><span>The others carry on when it runs out</span></span></button>)}
+            {stack.mode === 'order' && n > 0 && <button className="item" onClick={() => { close(); desk.call('stack:move', stack.id, a.id, -1) }}><span className="grow"><b>Move up</b></span></button>}
+            {stack.mode === 'order' && n < stack.accounts.length - 1 && <button className="item" onClick={() => { close(); desk.call('stack:move', stack.id, a.id, 1) }}><span className="grow"><b>Move down</b></span></button>}
             {a.id !== 'main' && (
               <button className="item" onClick={async () => { close(); const p = await desk.call('pick'); if (p) call('stack:update', { only: [...new Set([...(a.only ?? []), p])] }) }}>
                 <span className="grow"><b>Only in a folder…</b><span>Rooms there use this account and no other</span></span>

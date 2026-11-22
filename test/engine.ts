@@ -890,6 +890,7 @@ test('stacks: an account at its limit hands the turn to the next account, not an
     const said = events.filter((e) => e.kind === 'say') as Extract<Event, { kind: 'say' }>[]
     assert.equal(said.at(-1)?.who, 'codex')
     assert.match(said.at(-1)!.text, /second account/)
+    assert.equal(said.at(-1)!.seat, 'Work', 'the reply says which account answered')
     assert.equal(store.spent.codex, undefined, 'Codex is not out while an account has room')
     const meta = store.room(room.id)!
     assert.equal(meta.seats?.codex, 'w1', 'the session is kept with the account it lives on')

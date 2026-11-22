@@ -1,17 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
-import type { Account, Stack } from '../shared/types'
+import { dirname, join, resolve, sep } from 'node:path'
+import type { Account, Stack, StackMode } from '../shared/types'
 import type { Cipher } from './store'
 import { capture, env, launch, stop, which } from './system'
 
 // A stack is several accounts behind one agent: keys for an API, or signed in logins for a command
-// line agent, each login in a folder of its own. Every turn takes a seat on one of them:
-// - the account a room's session and cache live on, while it has room to work;
-// - else the idlest, so turns that run at the same time land on different accounts;
-// - among equals, the one with the most allowance left per hour before its window resets, since
-//   that allowance is lost first; else whichever has waited longest.
+// line agent, each login in a folder of its own. Every turn takes a seat on one of them. An
+// account the person picked comes first while it can work. After that the stack's style decides:
+// - auto: the account a room's session and cache live on, while it has room; else the idlest, so
+//   turns at the same time land on different accounts; among equals, the one with the most
+//   allowance left per hour before its window resets, since that allowance is lost first;
+// - order: the first account in the list that can work, the rest kept for when it cannot;
+// - even: the account used least, so all of them drain together.
 // An account that hits its limit cools until it resets and the turn moves to the next one; the
 // agent only counts as out when every account is.
 
@@ -25,11 +27,11 @@ type Live = { busy: number; turns: number; last: number; cooling?: number; broke
 export const LOGINS: Record<string, { name: string; bin: string; home: string; base: () => string; login: string[]; status: string[]; share: string[] }> = {
   codex: {
     name: 'Codex', bin: 'codex', home: 'CODEX_HOME', base: () => process.env.CODEX_HOME || join(homedir(), '.codex'),
-    login: ['login'], status: ['login', 'status'], share: ['config.toml', 'AGENTS.md', 'prompts', 'skills', 'rules', 'hooks.json'],
+    login: ['login'], status: ['login', 'status'], share: ['config.toml', 'AGENTS.md', 'prompts', 'skills', 'rules', 'hooks.json', '.hook-trust', 'plugins', 'memories'],
   },
   claude: {
     name: 'Claude Code', bin: 'claude', home: 'CLAUDE_CONFIG_DIR', base: () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
-    login: ['auth', 'login'], status: ['auth', 'status', '--json'], share: ['settings.json', 'CLAUDE.md', 'skills', 'commands', 'agents', 'plugins', 'hooks', 'output-styles'],
+    login: ['auth', 'login'], status: ['auth', 'status', '--json'], share: ['settings.json', 'settings.local.json', 'CLAUDE.md', 'skills', 'commands', 'agents', 'plugins', 'hooks', 'output-styles', 'themes', 'keybindings.json'],
   },
 }
 
@@ -53,20 +55,22 @@ export class Stacks {
   private saved: Record<string, Saved[]>
   // Names given to each stack's main account.
   private names: Record<string, string>
+  private rules: Record<string, { mode?: StackMode; prefer?: string; order?: string[] }>
   private live = new Map<string, Live>()
   private signing = new Map<string, { id: string; url?: string; code?: boolean; error?: string; child?: ReturnType<typeof launch> }>()
   private file: string
 
   constructor(private dir: string, private cipher: Cipher, private mainKey: (name: string) => string, private changed: () => void = () => {}) {
     this.file = join(dir, 'stacks.json')
-    let raw: { stacks?: Record<string, Saved[]>; names?: Record<string, string> } = {}
+    let raw: { stacks?: Record<string, Saved[]>; names?: Record<string, string>; rules?: Stacks['rules'] } = {}
     try { raw = JSON.parse(readFileSync(this.file, 'utf8')) } catch {}
     this.saved = raw.stacks ?? {}
     this.names = raw.names ?? {}
+    this.rules = raw.rules ?? {}
   }
 
   private save() {
-    writeFileSync(this.file, JSON.stringify({ stacks: this.saved, names: this.names }, null, 1), { mode: 0o600 })
+    writeFileSync(this.file, JSON.stringify({ stacks: this.saved, names: this.names, rules: this.rules }, null, 1), { mode: 0o600 })
     this.changed()
   }
 
@@ -88,7 +92,9 @@ export class Stacks {
       if (s.key) try { key = this.cipher.open(s.key) } catch {}
       return { stack, id: s.id, label: s.label, key, env: s.home && kind === 'login' ? { [LOGINS[name].home]: s.home } : undefined, saved: s }
     })
-    return [...main, ...extra]
+    const order = this.rules[stack]?.order ?? []
+    const at = (id: string) => { const i = order.indexOf(id); return i < 0 ? order.length : i }
+    return [...main, ...extra].map((s, i) => ({ s, i })).sort((x, y) => at(x.s.id) - at(y.s.id) || x.i - y.i).map((x) => x.s)
   }
 
   size(stack: string | null) {
@@ -105,10 +111,43 @@ export class Stacks {
     list = own.length ? own : list.filter((s) => !s.saved?.only?.length)
     const ok = list.filter((s) => { const st = this.state(stack, s.id); return !st.broken && !(st.cooling && st.cooling > now) })
     if (!ok.length) return null
-    const keep = sticky && ok.find((s) => s.id === sticky)
+    const rule = this.rules[stack] ?? {}
+    // A preference is where turns go first, never the only place they can go.
+    const chosen = rule.prefer && ok.find((s) => s.id === rule.prefer)
+    if (chosen) return chosen
+    if (rule.mode === 'order') return ok[0]
+    const keep = sticky ? ok.find((s) => s.id === sticky) : undefined
+    if (rule.mode === 'even') {
+      // How much of each account is used: its plan's own reading, else its share of the turns.
+      const total = ok.reduce((n, s) => n + this.state(stack, s.id).turns, 0) || 1
+      const load = (s: Seat) => { const st = this.state(stack, s.id); return st.used ?? st.turns / total }
+      const least = Math.min(...ok.map(load))
+      // A room stays put unless its account has pulled clearly ahead, so the cache is not thrown away for a few percent.
+      if (keep && load(keep) <= least + 0.1) return keep
+      return ok.sort((a, b) => load(a) - load(b) || this.state(stack, a.id).busy - this.state(stack, b.id).busy || this.state(stack, a.id).last - this.state(stack, b.id).last)[0]
+    }
     if (keep && urgency(this.state(stack, keep.id).used, undefined) >= 0) return keep
     const score = (s: Seat) => { const st = this.state(stack, s.id); return [st.busy, -urgency(st.used, st.resets, now), st.last] }
     return ok.sort((a, b) => { const x = score(a), y = score(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] })[0]
+  }
+
+  // How the stack picks, and the account to try first ('' for none).
+  setRule(stack: string, change: { mode?: StackMode; prefer?: string }) {
+    const rule = (this.rules[stack] ??= {})
+    if (change.mode !== undefined) rule.mode = change.mode
+    if (change.prefer !== undefined) rule.prefer = change.prefer || undefined
+    this.save()
+  }
+
+  // Moves an account one place up or down the list, the order In order follows.
+  move(stack: string, id: string, by: -1 | 1) {
+    const ids = this.seats(stack, true).map((s) => s.id)
+    const i = ids.indexOf(id)
+    const j = i + by
+    if (i < 0 || j < 0 || j >= ids.length) return
+    ;[ids[i], ids[j]] = [ids[j], ids[i]]
+    ;(this.rules[stack] ??= {}).order = ids
+    this.save()
   }
 
   begin(seat: Seat | null) {
@@ -164,7 +203,11 @@ export class Stacks {
       }
     })
     const g = this.signing.get(stack)
-    return { id: stack, name, agent, kind, accounts, next: accounts.length > 1 ? this.pick(stack)?.id : undefined, signing: g && { id: g.id, url: g.url, code: g.code, error: g.error } }
+    const rule = this.rules[stack] ?? {}
+    return {
+      id: stack, name, agent, kind, accounts, mode: rule.mode ?? 'auto', prefer: rule.prefer && accounts.some((a) => a.id === rule.prefer) ? rule.prefer : undefined,
+      next: accounts.length > 1 ? this.pick(stack)?.id : undefined, signing: g && { id: g.id, url: g.url, code: g.code, error: g.error },
+    }
   }
 
   addKey(stack: string, label: string, key: string) {
@@ -188,10 +231,7 @@ export class Stacks {
     const id = uid()
     const home = join(this.dir, 'accounts', agent, id)
     mkdirSync(home, { recursive: true, mode: 0o700 })
-    for (const name of how.share) {
-      const from = join(how.base(), name)
-      if (existsSync(from)) try { symlinkSync(from, join(home, name)) } catch {}
-    }
+    same(agent, home)
     ;(this.saved[stack] ??= []).push({ id, label: label.trim() || `${how.name} ${(this.saved[stack]?.length ?? 0) + 2}`, home, added: Date.now() })
     this.save()
     await this.signIn(stack, id)
@@ -252,6 +292,7 @@ export class Stacks {
     const how = LOGINS[agent]
     if (!how) return true
     const s = id === 'main' ? undefined : this.saved[stack]?.find((x) => x.id === id)
+    if (s?.home) same(agent, s.home)
     const path = await which(how.bin)
     if (!path) return false
     const out = await capture(path, how.status, 10000, await env(s?.home ? { [how.home]: s.home } : {})).catch(() => '')
@@ -312,6 +353,33 @@ export class Stacks {
     })
   }
 }
+
+// Makes an account's folder work like the person's own: everything that is settings rather than
+// login or history is linked, so a change made later reaches every account, and anything added
+// since the last look is linked now. Claude Code keeps MCP servers and each folder's trust in
+// the same file as its login, so those fields are copied over instead.
+export function same(agent: string, home: string) {
+  const how = LOGINS[agent]
+  if (!how || !existsSync(home)) return
+  for (const name of how.share) {
+    const from = join(how.base(), name)
+    const to = join(home, name)
+    if (existsSync(from) && !existsSync(to)) try { symlinkSync(from, to) } catch {}
+  }
+  if (agent !== 'claude') return
+  const own = join(dirname(how.base()), '.claude.json')
+  const mine = join(home, '.claude.json')
+  let from: Record<string, any> = {}
+  let to: Record<string, any> = {}
+  try { from = JSON.parse(readFileSync(process.env.CLAUDE_CONFIG_DIR ? join(how.base(), '.claude.json') : own, 'utf8')) } catch { return }
+  try { to = JSON.parse(readFileSync(mine, 'utf8')) } catch {}
+  const next = { ...to, hasCompletedOnboarding: true, mcpServers: from.mcpServers ?? {}, projects: { ...(to.projects ?? {}) } }
+  for (const [dir, p] of Object.entries<Record<string, unknown>>(from.projects ?? {})) {
+    next.projects[dir] = { ...(next.projects[dir] ?? {}), ...Object.fromEntries(PROJECT_KEYS.filter((k) => k in p).map((k) => [k, p[k]])) }
+  }
+  if (JSON.stringify(next) !== JSON.stringify(to)) writeFileSync(mine, JSON.stringify(next, null, 2), { mode: 0o600 })
+}
+const PROJECT_KEYS = ['allowedTools', 'mcpServers', 'enabledMcpjsonServers', 'disabledMcpjsonServers', 'enabledMcpServers', 'disabledMcpServers', 'hasTrustDialogAccepted', 'hasClaudeMdExternalIncludesApproved', 'mcpContextUris']
 
 // Who a status command says is signed in. Codex only says that someone is, so its own auth file
 // names the account.

@@ -2472,3 +2472,74 @@ test('stacks: which agents stack, and on what', async () => {
   assert.equal(stackOf('grok'), null)
   assert.equal(stackOf('ollama'), null)
 })
+
+test('stacks: a preferred account goes first, In order and Evenly pick as they say', async () => {
+  const { mkdtempSync: temp } = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { Stacks } = await import('../electron/stack')
+  const plain = { seal: (t: string) => t, open: (t: string) => t }
+  const stacks = new Stacks(temp(join(tmp(), 'lb-rules-')), plain, () => 'sk-main-000000000000')
+  const work = stacks.addKey('key:openai', 'Work', 'sk-work-111111111111')
+  const side = stacks.addKey('key:openai', 'Side', 'sk-side-222222222222')
+  const now = Date.now()
+
+  // Preferred: first while it can work, never the only one.
+  stacks.setRule('key:openai', { prefer: side })
+  assert.equal(stacks.pick('key:openai', 'main')?.id, side, 'a pick beats the room’s own account')
+  stacks.cool(stacks.seats('key:openai').find((s) => s.id === side)!, now + 3600e3)
+  assert.ok(stacks.pick('key:openai'), 'when it runs out the others carry on')
+  stacks.clear('key:openai', side)
+  stacks.setRule('key:openai', { prefer: '' })
+  assert.equal(stacks.view('key:openai', 'OpenAI').prefer, undefined)
+
+  // In order: the first that can work, in the order the person set.
+  stacks.setRule('key:openai', { mode: 'order' })
+  assert.equal(stacks.pick('key:openai', side)?.id, 'main')
+  stacks.move('key:openai', work, -1)
+  assert.deepEqual(stacks.seats('key:openai').map((s) => s.id), [work, 'main', side])
+  assert.equal(stacks.pick('key:openai')?.id, work)
+  stacks.cool(stacks.seats('key:openai')[0], now + 3600e3)
+  assert.equal(stacks.pick('key:openai')?.id, 'main', 'the next in line takes over')
+  stacks.clear('key:openai', work)
+
+  // Evenly: the least used, by plan reading or else by turns; a room stays unless clearly ahead.
+  stacks.setRule('key:openai', { mode: 'even' })
+  stacks.note('key:openai', 'main', { used: 0.5 })
+  stacks.note('key:openai', work, { used: 0.2 })
+  stacks.note('key:openai', side, { used: 0.25 })
+  assert.equal(stacks.pick('key:openai')?.id, work)
+  assert.equal(stacks.pick('key:openai', side)?.id, side, 'five points apart is not worth losing the cache')
+  assert.equal(stacks.pick('key:openai', 'main')?.id, work, 'thirty points apart is')
+  assert.equal(new Stacks(stacks['dir' as never], plain, () => 'sk-main-000000000000').view('key:openai', 'OpenAI').mode, 'even', 'the style is kept')
+})
+
+test('stacks: every account works like the person’s own', async () => {
+  const { mkdtempSync: temp, mkdirSync, writeFileSync, readFileSync: read, lstatSync, existsSync } = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { same } = await import('../electron/stack')
+  const root = temp(join(tmp(), 'lb-same-'))
+  const own = join(root, 'own'), extra = join(root, 'extra')
+  mkdirSync(join(own, 'skills'), { recursive: true }); mkdirSync(extra)
+  writeFileSync(join(own, 'settings.json'), '{"model":"opus"}')
+  writeFileSync(join(own, '.credentials.json'), 'secret')
+  writeFileSync(join(own, '.claude.json'), JSON.stringify({ oauthAccount: { email: 'me' }, mcpServers: { rea: { command: 'rea' } }, projects: { '/w': { hasTrustDialogAccepted: true, allowedTools: ['Bash'], lastCost: 3 } } }))
+  writeFileSync(join(extra, '.claude.json'), JSON.stringify({ oauthAccount: { email: 'work' } }))
+  const before = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = own
+  try {
+    same('claude', extra)
+    assert.ok(lstatSync(join(extra, 'settings.json')).isSymbolicLink() && lstatSync(join(extra, 'skills')).isSymbolicLink())
+    assert.ok(!existsSync(join(extra, '.credentials.json')), 'the login is never shared')
+    const conf = JSON.parse(read(join(extra, '.claude.json'), 'utf8'))
+    assert.equal(conf.oauthAccount.email, 'work', 'its own login stays')
+    assert.deepEqual(conf.mcpServers, { rea: { command: 'rea' } })
+    assert.deepEqual(conf.projects['/w'], { hasTrustDialogAccepted: true, allowedTools: ['Bash'] }, 'trust and tools, not history')
+    // Something set up later reaches the account on the next look.
+    writeFileSync(join(own, 'CLAUDE.md'), '# rules')
+    same('claude', extra)
+    assert.equal(read(join(extra, 'CLAUDE.md'), 'utf8'), '# rules')
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = before
+  }
+})

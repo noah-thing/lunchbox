@@ -1176,6 +1176,8 @@ export class Engine {
       }
     } else {
       const draft = { kind: 'say' as const, who, text: parsed.text || (parsed.asks.length ? `Asking ${parsed.asks.map((a) => this.name(a.to)).join(' and ')}.` : r.text), acts: r.acts, usage: r.usage, arena: ctx.arena, ms: r.ms,
+        // Which account answered, once an agent has more than one.
+        ...(seat && this.stacks && this.stacks.size(seat.stack) > 1 ? { seat: seat.label } : {}),
         ...(inner.host?.turn === lt.id ? { turn: lt.id } : within(ctx)),
         // A CLI can fail after writing part of its answer: the text is kept and the failure shown under it.
         ...(r.error && !r.limit ? { error: plain(r.error) } : {}) }

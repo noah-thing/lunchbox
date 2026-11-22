@@ -1135,3 +1135,8 @@ html[data-platform=win32] .ntoasts,html[data-platform=win32] .nbanner{top:60px}
 .npoints li{display:flex;gap:10px;font-size:13.5px;line-height:1.45;color:var(--ink)}
 .npoints svg{flex:none;width:14px;height:14px;margin-top:2px;color:var(--focus,var(--ink));opacity:.85}
 .nfoot{font-size:12px;color:var(--faint)}
+.accountset{margin:4px 4px 2px;padding:10px 6px 4px;border-top:1px solid var(--line)}
+.acctseg{display:flex;width:100%;margin-top:6px}
+.acctseg button{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.acctseg button.out{color:var(--faint)}
+.who .seattag{font:11px var(--mono);color:var(--faint)}

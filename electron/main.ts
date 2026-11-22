@@ -484,6 +484,8 @@ function wire() {
     if (stack.startsWith('login:')) await stacks.check(stack, id)
     return stackList()
   })
+  h('stack:rule', (stack: string, change: { mode?: 'auto' | 'order' | 'even'; prefer?: string }) => { stacks.setRule(stack, change); return stackList() })
+  h('stack:move', (stack: string, id: string, by: -1 | 1) => { stacks.move(stack, id, by === -1 ? -1 : 1); return stackList() })
   h('stack:update', (stack: string, id: string, change: { label?: string; only?: string[]; off?: boolean }) => { stacks.update(stack, id, change); return stackList() })
   // The main key of a key stack is the agent's own key: removing it moves the next key up.
   h('stack:remove', async (stack: string, id: string) => {
