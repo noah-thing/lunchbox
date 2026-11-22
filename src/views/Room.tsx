@@ -797,7 +797,7 @@ function Hands({ e, t, doing = '', prior, plan, agents, actions }: Shared & { e?
         {e && <span className="when">{clock(e.at)}</span>}
       </div>
       <div className="exchange">
-        <p className="asked">{t ? t.ask : e!.ask}</p>
+        <Asked text={(t ? t.ask : e!.ask) ?? ''} />
         {raw.trim() ? <Got long={!flowing && lengthy(raw)}><Rich text={shown} caret={writing} flowing={flowing} prior={prior} plan={plan} /></Got>
           : e && <div className="got"><span className={cli && !e.error ? 'err soft' : 'err'}>{e.error ?? (cli ? 'What it printed went somewhere else, so there is nothing to show here.' : 'No answer')}</span></div>}
         <Acts acts={(t ?? e)?.acts ?? []} live={!!t} />
@@ -810,6 +810,19 @@ function Hands({ e, t, doing = '', prior, plan, agents, actions }: Shared & { e?
 }
 
 const lengthy = (text: string) => text.length > 900 || text.split('\n').length > 16
+
+// What one agent asked another. A long brief folds to its opening lines, so the answer is what
+// the eye lands on, with the whole request one click away.
+function Asked({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  const long = text.length > 320 || text.split('\n').length > 4
+  return (
+    <>
+      <p className={`asked${long && !open ? ' clamped' : ''}`}>{text}</p>
+      {long && <button type="button" className="unfoldbtn asktoggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show the whole request'}</button>}
+    </>
+  )
+}
 
 // A long answer between agents, read back later, shows its opening and keeps the rest one click
 // away: the main agent's own answer is what the person came for. The row that watched it being

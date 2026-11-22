@@ -73,6 +73,8 @@ export type Result = {
   denied: string[]
   ms: number
   plan?: import('../../shared/types').PlanWindow[]
+  // The last message alone, where the tool reports one.
+  final?: string
 }
 
 export type Running = { done: Promise<Result>; stop(): void }
@@ -584,7 +586,7 @@ export function run(id: string, input: Input, keys: Record<string, string>, onUp
     // A crash partway through keeps what was written, but it is not a finished answer.
     else if (code !== 0 && !error) error = reason(stderr) || `${name} exited with code ${code}`
     const limit = (error && limitOf(error)) || (code !== 0 && !text ? limitOf(stderr) : null)
-    return { text, acts: turn.acts, usage: turn.usage, meter: turn.meter, session: turn.session, model: turn.model ?? input.model, first: turn.first, last: turn.last, quick: turn.quick, error, limit: limit ?? undefined, denied: turn.denied, ms: Date.now() - t0, plan: turn.plan }
+    return { text, acts: turn.acts, usage: turn.usage, meter: turn.meter, session: turn.session, model: turn.model ?? input.model, first: turn.first, last: turn.last, quick: turn.quick, error, limit: limit ?? undefined, denied: turn.denied, ms: Date.now() - t0, plan: turn.plan, final: turn.final }
   }
   let cancel: (() => void) | null = null
   return { done, stop: () => { stopped = true; if (cancel) cancel(); else if (child) stop(child) } }

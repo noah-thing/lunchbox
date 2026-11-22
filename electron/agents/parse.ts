@@ -243,6 +243,9 @@ export function claudeLike(base?: Meter, resumed = false) {
           }
         }
         streamed = false
+        // Each message is its own paragraph, so a tool that does not stream pieces never runs
+        // the end of one message into the start of the next.
+        if (delta && turn.text.trim() && !turn.text.endsWith('\n\n')) delta = (turn.text.endsWith('\n') ? '\n' : '\n\n') + delta.trimStart()
         const started = [...subs.values()].filter((s) => s.state === 'running' && s.tools === 0).map((s) => ({ ...s }))
         const tool = [...pending.values()].filter((t) => !SUBAGENT.test(t.name)).pop()
         const working = tool ? `${tool.name} ${detail(tool.input)}`.trim() : undefined

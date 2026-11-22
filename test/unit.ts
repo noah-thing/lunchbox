@@ -698,7 +698,7 @@ test('claude: subagents get their own rows and never leak into the answer', () =
     { type: 'assistant', message: { content: [{ type: 'text', text: ' Done.' }] } },
   ]
   const updates = lines.map((l) => parser.line(l))
-  assert.equal(parser.turn.text, 'Splitting this up. Done.', 'nothing a subagent says reaches the answer')
+  assert.equal(parser.turn.text, 'Splitting this up.\n\nDone.', 'nothing a subagent says reaches the answer, and each message is its own paragraph')
   const rows = updates.flatMap((u) => u?.agents ?? [])
   assert.deepEqual(rows.filter((r) => r.state === 'running' && r.tools === 0).map((r) => r.task), ['Read the auth code', 'Write the tests'], 'both rows appear as soon as they start')
   const moving = rows.find((r) => r.id === 't1' && r.tools === 1)
@@ -2648,4 +2648,20 @@ test('stacks: accounts are told apart the way each tool tells them apart', async
   const v = again.addVars('env:aider', 'Work', 'export OPENAI_API_KEY="sk-1"\n# a note\nAIDER_MODEL=o9')
   assert.deepEqual(again.seats('env:aider').find((s) => s.id === v)!.env, { OPENAI_API_KEY: 'sk-1', AIDER_MODEL: 'o9' })
   assert.throws(() => again.addVars('env:aider', '', 'not a setting'), /NAME=value/)
+})
+
+// As Grok sends a search for a crewmate: a line of what it will do, then the report.
+test('answers: a crewmate hands back its report, and messages never run together', async () => {
+  const { answerOf } = await import('../electron/room/engine')
+  const p = claudeLike()
+  p.line({ type: 'assistant', message: { content: [{ type: 'text', text: '' }, { type: 'text', text: "I'll search X for the opener. Only posts that come back go in the report." }, { type: 'tool_use', id: 't1', name: 'run_terminal_command', input: { command: 'x-search' } }] } })
+  p.line({ type: 'assistant', message: { content: [{ type: 'text', text: 'First pass hit lineup posts. Narrowing.' }] } })
+  const report = 'Nobody on X is naming this opener.\n\n**What people are saying**\n\n- The RA upload gets shared as a morning set, with no ID asked for or given.\n- SoundCloud rips circulate the same way.'
+  p.line({ type: 'assistant', message: { content: [{ type: 'text', text: report }] } })
+  p.line({ type: 'result', subtype: 'success', result: report, usage: {} })
+  assert.match(p.turn.text, /in the report\.\n\nFirst pass/, 'each message is its own paragraph')
+  assert.equal(answerOf({ text: p.turn.text, final: p.turn.final }, true), report, 'the answer is the report alone')
+  assert.equal(answerOf({ text: p.turn.text, final: p.turn.final }, false), p.turn.text, 'the main agent keeps everything it wrote')
+  const signoff = 'Here is everything I found, with sources and dates, across six long paragraphs of real findings.'.repeat(4)
+  assert.equal(answerOf({ text: `${signoff}\n\nLet me know if you want more.`, final: 'Let me know if you want more.' }, true), `${signoff}\n\nLet me know if you want more.`, 'a short sign off never replaces the answer')
 })

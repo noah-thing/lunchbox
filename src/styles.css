@@ -1140,3 +1140,5 @@ html[data-platform=win32] .ntoasts,html[data-platform=win32] .nbanner{top:60px}
 .acctseg button{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .acctseg button.out{color:var(--faint)}
 .who .seattag{font:11px var(--mono);color:var(--faint)}
+.exchange .asked.clamped{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
+.exchange .asktoggle{align-self:flex-start;margin-top:-4px}

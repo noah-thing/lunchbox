@@ -55,6 +55,16 @@ type Task = (
 // Everyone else who takes part gets a briefing instead of the log.
 // host: the turn that called for help, so what the helpers write is shown inside it.
 type Ctx = { gen: number; hops: { n: number }; arena?: string; allow?: string[]; depth?: number; models?: Record<string, string>; tried?: Set<string>; main?: string; host?: { turn: string; mark: () => number } }
+// What a crewmate hands back: its report, not the running commentary it wrote while it worked
+// ("I'll search X… First pass… Narrowing…"), which the room already showed live. The last
+// message is the report when it carries most of the text; a short sign off after the real answer
+// keeps everything, so nothing of substance is dropped.
+export function answerOf(r: Pick<Result, 'text' | 'final'>, helping: boolean) {
+  const last = r.final?.trim()
+  if (!helping || !last || last === r.text.trim()) return r.text
+  return last.length >= r.text.trim().length - last.length ? last : r.text
+}
+
 // A key the provider refused or a login that lapsed: that account is out, the agent is not.
 const refused = (error: string) => /\b401\b|\b403\b|invalid.{0,20}(api )?key|incorrect api key|unauthori[sz]ed|not (signed|logged) in|log ?in again|sign ?in again|expired|authenticat/i.test(error)
 const within = (ctx: Ctx) => (ctx.host ? { inside: { turn: ctx.host.turn, mark: ctx.host.mark() } } : {})
@@ -1058,7 +1068,7 @@ export class Engine {
       if (r.plan) this.hooks.planned?.(who, seat, r.plan)
       // Whatever a tool or model leaves in its output that was never meant to be read goes here,
       // before the reply is shown, stored, remembered or handed to another agent.
-      r = { ...r, text: clean(r.text) }
+      r = { ...r, text: clean(answerOf(r, task.kind === 'answer')) }
     } finally {
       this.stacks?.end(seat, !!r! && !r.limit && !r.error)
       grant?.revoke()
