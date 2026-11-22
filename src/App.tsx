@@ -38,7 +38,7 @@ export type View =
   | { name: 'new'; skill?: Skill; pack?: string; text?: string; send?: boolean; crew?: string[] }
   | { name: 'agents' } | { name: 'free' } | { name: 'settings'; edit?: string } | { name: 'pool' } | { name: 'stacks' } | { name: 'savings' } | { name: 'library' } | { name: 'browser' } | { name: 'waiting' }
   | { name: 'flows'; edit?: string; template?: string }
-  | { name: 'workshop' }
+  | { name: 'workshop'; idea?: string }
 export type Look = 'lunchbox' | 'neyra'
 const VIEWS: View['name'][] = ['room', 'new', 'agents', 'free', 'settings', 'pool', 'stacks', 'savings', 'library', 'browser', 'waiting', 'flows', 'workshop']
 
@@ -394,7 +394,7 @@ export function App() {
         {view.name === 'waiting' && <WaitingPage go={go} access={access} />}
         {view.name === 'savings' && <Savings go={go} />}
         {view.name === 'library' && <Library go={go} say={say} />}
-        {view.name === 'workshop' && <Workshop go={go} say={say} />}
+        {view.name === 'workshop' && <Workshop key={view.idea ?? ''} go={go} say={say} idea={view.idea} />}
         {view.name === 'browser' && <Browser say={say} covered={palette} />}
         {view.name === 'settings' && <Settings edit={view.edit} theme={theme} setTheme={setTheme} mode={mode} setMode={setMode} custom={custom} tune={tune} setTune={setTune} keepTheme={keepTheme} dropTheme={dropTheme} themeWithAgent={themeWithAgent} ascii={ascii} setAscii={setAscii} reach={reach} setReach={setReach} look={look} setLook={setLook} say={say} restart={() => flow(() => { keep('ready', false); setReady(false) })} />}
         </Guard>

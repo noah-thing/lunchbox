@@ -386,6 +386,9 @@ export type WorkshopState = {
   conflict?: boolean
   waiting?: string
   launched?: { room: string; at: number }
+  // From the last update: changes the release already made, and changes to compare with it.
+  retired?: string[]
+  review?: string[]
 }
 
 // A slash command the person set up in one of their agents. kind prompt is a template of text,
@@ -397,7 +400,7 @@ export type AgentCommand = { name: string; agent: string; from: string; descript
 export type Account = {
   id: string
   label: string
-  kind: 'key' | 'login'
+  kind: 'key' | 'login' | 'env'
   // Only rooms in these folders use it, and it is the only account they use.
   only?: string[]
   off?: boolean
@@ -412,7 +415,12 @@ export type Account = {
   used?: number
   resets?: number
   plan?: string
+  // Who it is, and for a key the organization it bills to when the provider says.
+  who?: string
+  org?: string
+  // Set when this key bills to the same organization as another one in the stack.
+  shares?: string
 }
 // next is the account a new room would sit on now.
 export type StackMode = 'auto' | 'order' | 'even'
-export type Stack = { id: string; name: string; agent?: string; kind: 'key' | 'login'; accounts: Account[]; mode: StackMode; prefer?: string; next?: string; signing?: { id: string; url?: string; code?: boolean; error?: string } }
+export type Stack = { id: string; name: string; agent?: string; kind: 'key' | 'login' | 'env'; accounts: Account[]; mode: StackMode; prefer?: string; next?: string; signing?: { id: string; url?: string; code?: boolean; error?: string } }

@@ -634,3 +634,7 @@ input[type=number].select{width:64px}
 @media (max-width:760px){.stackrules{grid-template-columns:1fr 1fr}.stackrules li:nth-child(3){border-left:0}.stackrules li:nth-child(n+3){border-top:1px solid var(--line)}}
 .stackstyle{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .stackstyle .hint{flex:1;min-width:240px}
+.varsadd{align-items:flex-start}
+.varsadd .grow{display:flex;flex-direction:column;gap:8px}
+.varsadd textarea.input{height:auto;min-height:72px;padding:8px 10px;resize:vertical;line-height:1.5}
+.ws-note .grow{display:flex;flex-direction:column;gap:3px;min-width:240px}.ws-note .grow b{font-weight:500;color:var(--ink)}

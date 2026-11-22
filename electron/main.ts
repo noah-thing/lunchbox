@@ -473,8 +473,10 @@ function wire() {
       if (label.trim()) stacks.update(stack, 'main', { label })
     } else stacks.addKey(stack, label, key)
     await engine.refresh()
+    await stacks.orgs(stack)
     return stackList()
   })
+  h('stack:add-vars', (stack: string, label: string, text: string) => { stacks.addVars(stack, label, String(text ?? '')); return stackList() })
   h('stack:add-login', async (agent: string, label: string) => { await stacks.addLogin(agent, label); return stackList() })
   h('stack:sign-in', async (stack: string, id: string) => { await stacks.signIn(stack, id); return stackList() })
   h('stack:code', (stack: string, code: string) => stacks.code(stack, code))
@@ -553,6 +555,7 @@ function wire() {
   h('workshop:dismiss', () => workshop.dismiss())
   h('workshop:reset', () => workshop.reset())
   h('workshop:update', () => workshop.update())
+  h('workshop:forget', (what: 'retired' | 'review') => workshop.forget(what === 'review' ? 'review' : 'retired'))
   h('workshop:folder', () => shell.openPath(workshop.dir))
   // A suggestion is the person's note, or what they asked their agents for, with the whole change
   // attached. It goes the way reports go: to the maintainers' Telegram and the reports repo.
@@ -667,6 +670,7 @@ app.on('second-instance', (_e, argv) => {
 app.whenReady().then(async () => {
   if (!first) return
   workshop = new Workshop(app.getPath('userData'), (s) => emit('workshop', s))
+  workshop.ideas = (since) => (engine ? engine.summaries().filter((r) => r.pack === 'workshop' && r.workspace === workshop.dir && r.updated > since).map((r) => r.name) : [])
   // The person chose to run their own build: it opens instead, unless it failed last time.
   if (await workshop.takeOver()) return
   // The Lunchbox folder exists from the first launch, so the first room has somewhere to go.
@@ -722,6 +726,8 @@ app.whenReady().then(async () => {
   await engine.refresh()
   limits.start()
   readSeats().catch(() => {})
+  // A person running their own version gets it brought along to this release in the background.
+  workshop.follow().catch(() => {})
   setInterval(() => { readSeats().catch(() => {}) }, 90e3).unref()
   flows.start()
   remote.start()
@@ -752,11 +758,15 @@ function stackList(): Stack[] {
 // Who each login is and how full its plan is, for every account the router can choose.
 async function readSeats() {
   const found = new Set(engine.agents.filter((a) => a.found).map((a) => a.id))
-  await Promise.all(Object.keys(LOGINS).filter((id) => found.has(id)).map((id) => stacks.check(`login:${id}`, 'main')))
+  for (const s of stackList()) if (s.kind === 'key' && s.accounts.length > 1) stacks.orgs(s.id).catch(() => {})
   const reading = store.settings.planLimits !== false && process.env.LB_PLAN_LIMITS !== 'off'
-  await Promise.all(stacks.homes().filter((h) => found.has(h.agent)).map(async (h) => {
-    await stacks.check(h.stack, h.id)
-    if (reading) stacks.note(h.stack, h.id, pressure(await accountLimits(h.agent, h.home).catch(() => null)))
-  }))
+  // Every account at once: one slow tool never holds up the rest.
+  await Promise.all([
+    ...Object.keys(LOGINS).filter((id) => found.has(id)).map((id) => stacks.check(`login:${id}`, 'main')),
+    ...stacks.homes().filter((h) => found.has(h.agent)).map(async (h) => {
+      await stacks.check(h.stack, h.id)
+      if (reading) stacks.note(h.stack, h.id, pressure(await accountLimits(h.agent, h.home).catch(() => null)))
+    }),
+  ])
   emit('stacks', stackList())
 }

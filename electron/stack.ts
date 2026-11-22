@@ -17,21 +17,29 @@ import { capture, env, launch, stop, which } from './system'
 // An account that hits its limit cools until it resets and the turn moves to the next one; the
 // agent only counts as out when every account is.
 
-export type Seat = { stack: string; id: string; label: string; key?: string; env?: Record<string, string> }
+// unset names variables that would sign the tool in as someone else, cleared for a second login.
+export type Seat = { stack: string; id: string; label: string; key?: string; env?: Record<string, string>; unset?: string[] }
 
-type Saved = { id: string; label: string; key?: string; home?: string; only?: string[]; off?: boolean; added: number }
-type Live = { busy: number; turns: number; last: number; cooling?: number; broken?: string; used?: number; resets?: number; plan?: string; who?: string; signedIn?: boolean }
+// vars is a connector's own settings for the account, sealed like a key.
+type Saved = { id: string; label: string; key?: string; home?: string; vars?: string; only?: string[]; off?: boolean; added: number }
+// who is the name the person knows the account by; ident is what tells two accounts apart, a
+// ChatGPT workspace or a Claude organization, since one email can hold a personal and a work one.
+type Live = { busy: number; turns: number; last: number; cooling?: number; broken?: string; used?: number; resets?: number; plan?: string; tier?: string; who?: string; ident?: string; org?: string; signedIn?: boolean }
 
 // Command line agents that keep a login per folder. Only what makes the tool feel like the
 // person's own is shared into a new account's folder; logins, sessions and history are not.
-export const LOGINS: Record<string, { name: string; bin: string; home: string; base: () => string; login: string[]; status: string[]; share: string[] }> = {
+export const LOGINS: Record<string, { name: string; bin: string; home: string; base: () => string; login: string[]; status: string[]; share: string[]; unset: string[] }> = {
   codex: {
     name: 'Codex', bin: 'codex', home: 'CODEX_HOME', base: () => process.env.CODEX_HOME || join(homedir(), '.codex'),
-    login: ['login'], status: ['login', 'status'], share: ['config.toml', 'AGENTS.md', 'prompts', 'skills', 'rules', 'hooks.json', '.hook-trust', 'plugins', 'memories'],
+    login: ['login'], status: ['login', 'status'], share: ['config.toml', 'AGENTS.md', 'prompts', 'skills', 'rules', 'hooks.json', '.hook-trust', 'plugins', 'memories'], unset: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
+  },
+  grok: {
+    name: 'Grok Build', bin: 'grok', home: 'GROK_HOME', base: () => process.env.GROK_HOME || join(homedir(), '.grok'),
+    login: ['login', '--oauth'], status: ['models'], share: ['config.toml', 'hooks', 'hooks-paths', 'installed-plugins', 'trusted_folders.toml', 'sandbox.toml', 'marketplace-cache'], unset: ['XAI_API_KEY', 'GROK_API_KEY'],
   },
   claude: {
     name: 'Claude Code', bin: 'claude', home: 'CLAUDE_CONFIG_DIR', base: () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
-    login: ['auth', 'login'], status: ['auth', 'status', '--json'], share: ['settings.json', 'settings.local.json', 'CLAUDE.md', 'skills', 'commands', 'agents', 'plugins', 'hooks', 'output-styles', 'themes', 'keybindings.json'],
+    login: ['auth', 'login'], status: ['auth', 'status', '--json'], share: ['settings.json', 'settings.local.json', 'CLAUDE.md', 'skills', 'commands', 'agents', 'plugins', 'hooks', 'output-styles', 'themes', 'keybindings.json'], unset: ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
   },
 }
 
@@ -89,8 +97,11 @@ export class Stacks {
     const main: (Seat & { saved?: Saved })[] = kind === 'key' ? (this.mainKey(name) ? [{ stack, id: 'main', label, key: this.mainKey(name) }] : []) : [{ stack, id: 'main', label }]
     const extra = (this.saved[stack] ?? []).filter((s) => all || !s.off).map((s) => {
       let key: string | undefined
+      let vars: Record<string, string> | undefined
       if (s.key) try { key = this.cipher.open(s.key) } catch {}
-      return { stack, id: s.id, label: s.label, key, env: s.home && kind === 'login' ? { [LOGINS[name].home]: s.home } : undefined, saved: s }
+      if (s.vars) try { vars = JSON.parse(this.cipher.open(s.vars)) } catch {}
+      const login = s.home && kind === 'login' ? LOGINS[name] : undefined
+      return { stack, id: s.id, label: s.label, key, env: login ? { [login.home]: s.home! } : vars, unset: login?.unset, saved: s }
     })
     const order = this.rules[stack]?.order ?? []
     const at = (id: string) => { const i = order.indexOf(id); return i < 0 ? order.length : i }
@@ -188,20 +199,38 @@ export class Stacks {
     return times.length ? Math.min(...times) : 0
   }
 
+  // The organization each key bills to, asked once per key while the app runs. Providers set
+  // rate limits per organization, so a second key there adds no room.
+  private asked = new Set<string>()
+  async orgs(stack: string) {
+    const [kind, name] = stack.split(':')
+    if (kind !== 'key' || !ORG[name]) return
+    await Promise.all(this.seats(stack, true).filter((s) => s.key && !this.asked.has(`${stack}/${s.id}`)).map(async (s) => {
+      this.asked.add(`${stack}/${s.id}`)
+      const org = await orgOf(name, s.key!)
+      if (org) this.state(stack, s.id).org = org
+    }))
+    this.changed()
+  }
+
   note(stack: string, id: string, r: { used?: number; resets?: number; plan?: string; who?: string }) {
     Object.assign(this.state(stack, id), r)
   }
 
   view(stack: string, name: string, agent?: string): Stack {
-    const [kind] = stack.split(':') as ['key' | 'login']
+    const [kind] = stack.split(':') as ['key' | 'login' | 'env']
     const accounts: Account[] = this.seats(stack, true).map((s) => {
       const st = this.state(stack, s.id)
       return {
         id: s.id, label: s.label, kind, only: s.saved?.only, off: s.saved?.off, busy: st.busy, turns: st.turns,
-        masked: s.key ? `${s.key.slice(0, 4)}…${s.key.slice(-4)}` : undefined, signedIn: kind === 'login' ? st.signedIn : undefined,
-        cooling: st.cooling && st.cooling > Date.now() ? st.cooling : undefined, broken: st.broken, used: st.used, resets: st.resets, plan: st.plan ?? st.who,
+        masked: s.key ? `${s.key.slice(0, 4)}…${s.key.slice(-4)}` : kind === 'env' && s.env ? Object.keys(s.env).join(', ') : undefined, signedIn: kind === 'login' ? st.signedIn : undefined,
+        cooling: st.cooling && st.cooling > Date.now() ? st.cooling : undefined, broken: st.broken, used: st.used, resets: st.resets, plan: st.plan ?? st.tier, who: st.who, org: st.org,
       }
     })
+    for (const a of accounts) {
+      const twin = a.org && accounts.find((b) => b.id !== a.id && b.org === a.org && accounts.indexOf(b) < accounts.indexOf(a))
+      if (twin) a.shares = twin.label
+    }
     const g = this.signing.get(stack)
     const rule = this.rules[stack] ?? {}
     return {
@@ -217,6 +246,22 @@ export class Stacks {
     const known = [this.mainKey(name), ...this.seats(stack, true).map((s) => s.key)]
     if (known.includes(key)) throw new Error('That key is already in this stack')
     const s: Saved = { id: uid(), label: label.trim() || `Key ${(this.saved[stack]?.length ?? 0) + 2}`, key: this.cipher.seal(key), added: Date.now() }
+    ;(this.saved[stack] ??= []).push(s)
+    this.save()
+    return s.id
+  }
+
+  // An account for a connector of the person's own: the settings that tell their tool which
+  // account to use, one NAME=value a line, sealed on disk.
+  addVars(stack: string, label: string, text: string) {
+    const vars: Record<string, string> = {}
+    for (const line of text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))) {
+      const m = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/)
+      if (!m) throw new Error(`“${line.slice(0, 40)}” is not NAME=value`)
+      vars[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2')
+    }
+    if (!Object.keys(vars).length) throw new Error('Add at least one NAME=value line')
+    const s: Saved = { id: uid(), label: label.trim() || `Account ${(this.saved[stack]?.length ?? 0) + 2}`, vars: this.cipher.seal(JSON.stringify(vars)), added: Date.now() }
     ;(this.saved[stack] ??= []).push(s)
     this.save()
     return s.id
@@ -295,14 +340,18 @@ export class Stacks {
     if (s?.home) same(agent, s.home)
     const path = await which(how.bin)
     if (!path) return false
-    const out = await capture(path, how.status, 10000, await env(s?.home ? { [how.home]: s.home } : {})).catch(() => '')
+    const e: NodeJS.ProcessEnv = await env(s?.home ? { [how.home]: s.home } : {})
+    if (s) for (const k of how.unset) delete e[k]
+    const out = await capture(path, how.status, 10000, e).catch(() => '')
     const st = this.state(stack, id)
     const who = whoIs(agent, out, s?.home ?? how.base())
     st.signedIn = !!who
     if (who) {
       st.who = who.name
+      st.ident = who.id
+      st.tier = who.plan
       delete st.broken
-      const twin = this.seats(stack, true).find((x) => x.id !== id && this.state(stack, x.id).who === who.name && who.name)
+      const twin = this.seats(stack, true).find((x) => x.id !== id && !!who.id && this.state(stack, x.id).ident === who.id)
       if (twin && s) {
         st.signedIn = false
         st.broken = `This is the same account as ${twin.label}`
@@ -383,17 +432,49 @@ const PROJECT_KEYS = ['allowedTools', 'mcpServers', 'enabledMcpjsonServers', 'di
 
 // Who a status command says is signed in. Codex only says that someone is, so its own auth file
 // names the account.
-function whoIs(agent: string, out: string, home: string): { name: string } | null {
+const ORG: Record<string, { url: string; headers: (key: string) => Record<string, string>; header: string }> = {
+  openai: { url: 'https://api.openai.com/v1/models', headers: (k) => ({ authorization: `Bearer ${k}` }), header: 'openai-organization' },
+  anthropic: { url: 'https://api.anthropic.com/v1/models?limit=1', headers: (k) => ({ 'x-api-key': k, 'anthropic-version': '2023-06-01' }), header: 'anthropic-organization-id' },
+}
+
+export async function orgOf(name: string, key: string): Promise<string | undefined> {
+  const o = ORG[name]
+  if (!o) return undefined
+  try {
+    const res = await fetch(o.url, { headers: o.headers(key), signal: AbortSignal.timeout(8000) })
+    return res.headers.get(o.header) || undefined
+  } catch { return undefined }
+}
+
+const cap = (s?: string) => (s ? s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()) : undefined)
+
+export function whoIs(agent: string, out: string, home: string): { name: string; id?: string; plan?: string } | null {
+  if (agent === 'grok') {
+    if (!out.trim() || /not authenticated|not signed in|grok login/i.test(out)) return null
+    // Its auth file is keyed by issuer and the xAI account, which is what tells two logins apart.
+    try {
+      const id = Object.keys(JSON.parse(readFileSync(join(home, 'auth.json'), 'utf8')))[0]?.split('::')[1]
+      return { name: id ? `xAI account ${id.slice(0, 8)}` : 'Signed in', id }
+    } catch { return { name: 'Signed in' } }
+  }
   if (agent === 'claude') {
-    try { const o = JSON.parse(out); return o.loggedIn ? { name: o.email ?? o.orgName ?? 'signed in' } : null } catch { return null }
+    try {
+      const o = JSON.parse(out)
+      if (!o.loggedIn) return null
+      const tier = String(o.planTier ?? '')
+      const plan = /max_20x/.test(tier) ? 'Max 20x' : /max_5x/.test(tier) ? 'Max 5x' : cap(o.subscriptionType)
+      return { name: o.email ?? o.orgName ?? 'Signed in', id: o.orgId || o.email ? `${o.orgId ?? ''}/${o.email ?? ''}` : undefined, plan }
+    } catch { return null }
   }
   if (!/logged in/i.test(out) || /not logged in/i.test(out)) return null
+  // Codex: the ChatGPT workspace in its token, since one email can be in a personal and a work one.
   try {
     const auth = JSON.parse(readFileSync(join(home, 'auth.json'), 'utf8'))
-    const token = auth.tokens?.id_token
-    const claims = token ? JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()) : {}
-    return { name: claims.email ?? auth.tokens?.account_id ?? 'signed in' }
+    if (!auth.tokens?.id_token) return { name: 'API key', id: undefined, plan: 'Pay per token' }
+    const claims = JSON.parse(Buffer.from(auth.tokens.id_token.split('.')[1], 'base64url').toString())
+    const a = claims['https://api.openai.com/auth'] ?? {}
+    return { name: claims.email ?? 'Signed in', id: a.chatgpt_account_id ?? auth.tokens.account_id, plan: cap(a.chatgpt_plan_type) }
   } catch {
-    return { name: 'signed in' }
+    return { name: 'Signed in' }
   }
 }

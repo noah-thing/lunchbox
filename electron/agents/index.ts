@@ -55,7 +55,7 @@ export type Input = {
   // A flow's run on a schedule, with nobody at the computer.
   scheduled?: boolean
   // The stacked account this turn runs on: its key, or the folder its login lives in.
-  seat?: { key?: string; env?: Record<string, string> }
+  seat?: { key?: string; env?: Record<string, string>; unset?: string[] }
 }
 
 export type Result = {
@@ -345,12 +345,16 @@ const CLAUDE_MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'claude-fable-5-2', '
 // Antigravity runs on the person's own Google login, or on a Gemini API key when its settings name
 // the gemini provider; the key is then passed as GEMINI_API_KEY, which agy needs as well.
 export const agySettings = () => join(homedir(), '.gemini', 'antigravity-cli', 'settings.json')
-// The stack an agent draws its accounts from: its API key's name, or its login for the command line
-// agents that keep one per folder. Antigravity is left out: Google's terms name account rotation.
+// The stack an agent draws its accounts from: its API key's name, its login for the command line
+// agents that keep one per folder, or the settings a connector of the person's own is given.
+// Antigravity keeps one Google login for the whole computer, and Google's terms name switching
+// accounts automatically, so it stacks Gemini API keys only, once it runs on one.
 export function stackOf(id: string): string | null {
   const d = def(id)
   if (!d) return null
-  if (id === 'codex' || id === 'claude') return `login:${id}`
+  if (id === 'codex' || id === 'claude' || id === 'grok') return `login:${id}`
+  if (id === 'antigravity') return agyKeyMode() ? 'key:google' : null
+  if (d.maker === 'Your connector' && d.via === 'cli') return `env:${id}`
   return d.via === 'api' && d.key ? `key:${d.key}` : null
 }
 
@@ -507,7 +511,10 @@ export function run(id: string, input: Input, keys: Record<string, string>, onUp
     let proc: ReturnType<typeof launch>
     try {
       const base = await env()
-      proc = child = launch(path, spec.args, { cwd: input.cwd, env: { ...base, ...spec.env, ...input.seat?.env, ...input.env, ...(input.front ? { PATH: `${input.front}${delimiter}${base.PATH}` } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] })
+      const vars: NodeJS.ProcessEnv = { ...base, ...spec.env, ...input.seat?.env, ...input.env, ...(input.front ? { PATH: `${input.front}${delimiter}${base.PATH}` } : {}) }
+      // A second login has to run as itself, not as a token or key set for the main one.
+      for (const k of input.seat?.unset ?? []) delete vars[k]
+      proc = child = launch(path, spec.args, { cwd: input.cwd, env: vars, stdio: ['pipe', 'pipe', 'pipe'] })
     } catch (err) {
       return failed(`${name} could not start: ${(err as Error).message}`)
     }
@@ -552,7 +559,7 @@ export function run(id: string, input: Input, keys: Record<string, string>, onUp
     if (input.scheduled && !agyKeyMode()) return failed('Flows that run on a schedule use Antigravity only with a Gemini API key. Add one under Antigravity in Agents, or give this flow another agent.')
     if (input.model && !agyEfforts.size) await antigravityModels().catch(() => [])
     const base = await env()
-    const key = agyKeyMode() ? agyKey(keys) : ''
+    const key = agyKeyMode() ? input.seat?.key ?? agyKey(keys) : ''
     const t = acp({
       path, cwd: input.cwd, access: input.access, allow: input.allow, session: input.session, model: input.model, effort: input.effort, hands: input.hands,
       env: { ...base, ...(key ? { GEMINI_API_KEY: key } : {}), ...input.env, ...(input.front ? { PATH: `${input.front}${delimiter}${base.PATH}` } : {}) },

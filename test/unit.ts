@@ -2469,7 +2469,7 @@ test('stacks: which agents stack, and on what', async () => {
   assert.equal(stackOf('openai-api'), 'key:openai')
   assert.equal(stackOf('gemini-api'), 'key:google')
   assert.equal(stackOf('antigravity'), null, 'Google does not allow switching accounts automatically')
-  assert.equal(stackOf('grok'), null)
+  assert.equal(stackOf('grok'), 'login:grok')
   assert.equal(stackOf('ollama'), null)
 })
 
@@ -2555,4 +2555,97 @@ test('limits: Claude’s plan comes from its own turns, never the keychain', asy
   assert.deepEqual(planWindows({ five_hour: { utilization: 2, resets_at: '2026-11-21T23:00:00.776Z' }, seven_day_opus: null }, true), [{ id: '5h', label: '5 hours', used: 0.02, resets: Date.parse('2026-11-21T23:00:00.776Z') }])
   const src = readFileSync(join(process.cwd(), 'electron', 'limits.ts'), 'utf8')
   assert.ok(!/find-generic-password/.test(src), 'Lunchbox never asks the keychain for Claude Code’s login')
+})
+
+// An upstream with three releases, and a person's copy with a fix the next release also makes,
+// a change in a file that release also changed, and a feature of their own.
+test('workshop: an update keeps their features, retires fixes the release made, and never half applies', { skip: process.platform === 'win32' }, async () => {
+  const fs = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { execFileSync } = await import('node:child_process')
+  const root = fs.mkdtempSync(join(tmp(), 'lb-ws-'))
+  const up = join(root, 'up'), data = join(root, 'data'), dir = join(data, 'workshop')
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+  const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, ...a], { env, encoding: 'utf8' }).trim()
+  const put = (d: string, f: string, t: string) => fs.writeFileSync(join(d, f), t)
+  const lines = (n: number, edit: Record<number, string> = {}) => Array.from({ length: n }, (_, i) => edit[i] ?? `line ${i}`).join('\n') + '\n'
+  const pkg = (test = '0') => JSON.stringify({ name: 'x', version: '1.0.0', scripts: { typecheck: 'node -e 0', test: `node -e "process.exit(${test})"`, build: 'node -e 0' } })
+  fs.mkdirSync(up)
+  git(up, 'init', '-q', '-b', 'main')
+  // Like the real repo: what installing and building write is ignored, never saved as a change.
+  put(up, '.gitignore', 'node_modules\nout\npackage-lock.json\n')
+  put(up, 'package.json', pkg()); put(up, 'a.txt', 'broken\n'); put(up, 'b.txt', lines(12))
+  git(up, 'add', '-A'); git(up, 'commit', '-qm', 'one'); git(up, 'tag', 'v1.0.0')
+  git(root, 'clone', '-q', '--branch', 'v1.0.0', up, dir)
+  git(dir, 'checkout', '-q', '-b', 'mine')
+  put(dir, 'a.txt', 'fixed\n'); git(dir, 'commit', '-qam', 'Fix the broken line')
+  put(dir, 'b.txt', lines(12, { 0: 'mine' })); git(dir, 'commit', '-qam', 'Tweak the top of b')
+  put(dir, 'f.txt', 'my feature\n'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'My own feature')
+  put(up, 'a.txt', 'fixed\n'); put(up, 'b.txt', lines(12, { 11: 'upstream' })); git(up, 'commit', '-qam', 'two'); git(up, 'tag', 'v2.0.0')
+  put(up, 'package.json', pkg('1')); git(up, 'commit', '-qam', 'three, with a failing test'); git(up, 'tag', 'v3.0.0')
+  fs.mkdirSync(join(dir, 'node_modules'))
+  fs.writeFileSync(join(data, 'workshop.json'), JSON.stringify({ base: 'v1.0.0' }))
+
+  const Module = require('node:module')
+  const load = Module._load
+  Module._load = (req: string, ...rest: unknown[]) => (req === 'electron' ? { app: { getVersion: () => '2.0.0' } } : load(req, ...rest))
+  const saved = { repo: process.env.LB_WORKSHOP_REPO, ref: process.env.LB_WORKSHOP_REF }
+  process.env.LB_WORKSHOP_REPO = up
+  try {
+    const { Workshop } = await import('../electron/workshop')
+    const ws = new Workshop(data, () => {})
+    process.env.LB_WORKSHOP_REF = 'v2.0.0'
+    const s = await ws.update()
+    assert.equal(s.busy?.error, undefined, `${s.busy?.error} ${s.busy?.step} ${s.busy?.log.join(' / ')}`)
+    assert.equal(s.base, 'v2.0.0')
+    assert.deepEqual(s.retired, ['Fix the broken line'], 'the release made the same fix, so theirs is retired')
+    assert.deepEqual(s.review, ['Tweak the top of b'], 'a change in a file the release changed is worth a look')
+    assert.equal(fs.readFileSync(join(dir, 'f.txt'), 'utf8'), 'my feature\n', 'their own feature is still there')
+    assert.equal(fs.readFileSync(join(dir, 'b.txt'), 'utf8'), lines(12, { 0: 'mine', 11: 'upstream' }), 'both changes to b live side by side')
+    assert.equal(git(dir, 'log', '--format=%s', 'v2.0.0..mine'), 'My own feature\nTweak the top of b')
+
+    // A release where the checks fail: nothing moves, and the standard app keeps running.
+    const before = git(dir, 'rev-parse', 'mine')
+    process.env.LB_WORKSHOP_REF = 'v3.0.0'
+    const t = await ws.update()
+    assert.match(t.busy?.error ?? '', /a test fails on v3\.0\.0/)
+    assert.equal(t.conflict, true, 'an agent is offered to bring them over')
+    assert.equal(git(dir, 'rev-parse', 'mine'), before, 'the branch is exactly as it was')
+    assert.equal(t.base, 'v2.0.0')
+    assert.equal(git(dir, 'status', '--porcelain'), '', 'and the folder is clean')
+  } finally {
+    Module._load = load
+    for (const [k, v] of Object.entries({ LB_WORKSHOP_REPO: saved.repo, LB_WORKSHOP_REF: saved.ref })) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+  }
+})
+
+test('stacks: accounts are told apart the way each tool tells them apart', async () => {
+  const fs = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { whoIs, Stacks } = await import('../electron/stack')
+  const home = fs.mkdtempSync(join(tmp(), 'lb-who-'))
+  const token = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.y`
+  // Codex: one email, two ChatGPT workspaces, is two accounts.
+  fs.writeFileSync(join(home, 'auth.json'), JSON.stringify({ tokens: { id_token: token({ email: 'me@x.com', 'https://api.openai.com/auth': { chatgpt_account_id: 'ws-work', chatgpt_plan_type: 'team' } }) } }))
+  assert.deepEqual(whoIs('codex', 'Logged in using ChatGPT', home), { name: 'me@x.com', id: 'ws-work', plan: 'Team' })
+  assert.equal(whoIs('codex', 'Not logged in', home), null)
+  // Claude: the organization and the email together.
+  assert.deepEqual(whoIs('claude', JSON.stringify({ loggedIn: true, email: 'me@x.com', orgId: 'org-1', planTier: 'max_5x' }), home), { name: 'me@x.com', id: 'org-1/me@x.com', plan: 'Max 5x' })
+  assert.equal(whoIs('claude', JSON.stringify({ loggedIn: false }), home), null)
+  // Grok: the xAI account its auth file is keyed by.
+  fs.writeFileSync(join(home, 'auth.json'), JSON.stringify({ 'https://auth.x.ai::b1a00492-073a': { key: 'k' } }))
+  assert.equal(whoIs('grok', 'Default model: grok-4.6\n- grok-4.6', home)?.id, 'b1a00492-073a')
+  assert.equal(whoIs('grok', 'You are not authenticated.', home), null)
+  // A second login never inherits a token or key set for the main one.
+  const stacks = new Stacks(fs.mkdtempSync(join(tmp(), 'lb-unset-')), { seal: (t: string) => t, open: (t: string) => t }, () => '')
+  fs.writeFileSync(join(stacks['dir' as never], 'stacks.json'), JSON.stringify({ stacks: { 'login:claude': [{ id: 'w', label: 'Work', home, added: 1 }] } }))
+  const again = new Stacks(stacks['dir' as never], { seal: (t: string) => t, open: (t: string) => t }, () => '')
+  const seat = again.seats('login:claude').find((s) => s.id === 'w')!
+  assert.deepEqual(seat.env, { CLAUDE_CONFIG_DIR: home })
+  assert.ok(seat.unset!.includes('CLAUDE_CODE_OAUTH_TOKEN') && seat.unset!.includes('ANTHROPIC_API_KEY'))
+  assert.equal(again.seats('login:claude')[0].unset, undefined, 'the main login runs as the tool is set up')
+  // Connector accounts are NAME=value lines, sealed.
+  const v = again.addVars('env:aider', 'Work', 'export OPENAI_API_KEY="sk-1"\n# a note\nAIDER_MODEL=o9')
+  assert.deepEqual(again.seats('env:aider').find((s) => s.id === v)!.env, { OPENAI_API_KEY: 'sk-1', AIDER_MODEL: 'o9' })
+  assert.throws(() => again.addVars('env:aider', '', 'not a setting'), /NAME=value/)
 })

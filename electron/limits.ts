@@ -123,8 +123,8 @@ function fromRollouts(home = codexHome()): PlanLimits {
 
 // Grok Build bills from one weekly credit pool shared with Grok's other products. Its login
 // renews itself whenever Grok runs; `grok models` is the cheapest run, it uses no credits.
-async function grok(): Promise<PlanLimits> {
-  const path = join(grokHome(), 'auth.json')
+async function grok(home = grokHome()): Promise<PlanLimits> {
+  const path = join(home, 'auth.json')
   const entry = () => Object.values(json<Record<string, { key?: string; expires_at?: string }>>(path) ?? {})[0]
   let auth = entry()
   if (!auth?.key) return { agent: 'grok', windows: [], at: Date.now(), error: 'Not signed in to Grok' }
@@ -132,7 +132,8 @@ async function grok(): Promise<PlanLimits> {
     const bin = await which('grok')
     // launch, not execFile: on Windows an npm installed CLI is a .cmd that only cmd.exe can start.
     if (bin) await new Promise((ok) => {
-      const child = launch(bin, ['models'], { env: { ...process.env, ...envCache }, stdio: 'ignore' })
+      // Renewing runs in the account's own folder, or it would renew the person's main login.
+      const child = launch(bin, ['models'], { env: { ...process.env, ...envCache, GROK_HOME: home }, stdio: 'ignore' })
       const timer = setTimeout(() => { child.kill(); ok(null) }, 20000)
       child.on('exit', () => { clearTimeout(timer); ok(null) })
       child.on('error', () => { clearTimeout(timer); ok(null) })
@@ -156,11 +157,11 @@ async function grok(): Promise<PlanLimits> {
 let envCache: Record<string, string | undefined> = {}
 env().then((e) => { envCache = e })
 
-const READERS: Record<string, () => Promise<PlanLimits>> = { claude: () => claude(), codex: () => codex(), grok }
+const READERS: Record<string, () => Promise<PlanLimits>> = { claude: () => claude(), codex: () => codex(), grok: () => grok() }
 
 // The plan of one stacked account, read from its own login folder.
 export function accountLimits(agent: string, home: string) {
-  return agent === 'claude' ? claude(home) : agent === 'codex' ? codex(home) : Promise.resolve(null)
+  return agent === 'claude' ? claude(home) : agent === 'codex' ? codex(home) : agent === 'grok' ? grok(home) : Promise.resolve(null)
 }
 
 // What the router weighs: the window closest to full, and when it resets.

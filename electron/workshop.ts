@@ -16,7 +16,9 @@ const BRANCH = 'mine'
 // How long the standard app waits for the person's build to show a window before it takes over.
 const START_WAIT = 25_000
 
-type Saved = { base?: string; use?: boolean; start?: { at: number; ok: boolean }; failed?: string }
+// retired: changes the release already makes, dropped from the person's copy on the last update.
+// review: changes of theirs in files the release also changed, worth an agent's second look.
+type Saved = { base?: string; use?: boolean; start?: { at: number; ok: boolean }; failed?: string; retired?: string[]; review?: string[]; saved?: number }
 
 const MINE = !!process.env.LUNCHBOX_WORKSHOP
 const tagOf = (version: string) => process.env.LB_WORKSHOP_REF || `v${version}`
@@ -71,6 +73,8 @@ export class Workshop {
       failed: this.saved.failed,
       waiting: this.waiting,
       launched: this.launched,
+      retired: this.saved.retired,
+      review: this.saved.review,
     }
   }
 
@@ -163,14 +167,23 @@ export class Workshop {
     })
   }
 
+  // The ideas the person asked for since the last save, set by the app, which knows the rooms.
+  ideas?: (since: number) => string[]
+
   // Changes the agents left uncommitted become one commit, so moving and sending them is exact.
-  private async commit(git: string, message: string) {
+  // It is named after the ideas behind it, so an update can say which of them the release took over.
+  private async commit(git: string, fallback: string) {
+    const asked = this.ideas?.(this.saved.saved ?? 0) ?? []
+    const message = asked.length ? asked.join('; ').slice(0, 200) : fallback
     const e = await env()
     const named = (await capture(git, ['-C', this.dir, 'config', 'user.email'], 4000, e)).trim()
     const who = named ? [] : ['-c', 'user.name=Lunchbox Workshop', '-c', 'user.email=workshop@lunchbox.local']
     await capture(git, ['-C', this.dir, 'add', '-A'], 15000, e)
     const staged = await capture(git, ['-C', this.dir, 'diff', '--cached', '--name-only'], 15000, e)
-    if (staged.trim()) await this.step('Saving your changes', git, [...who, '-C', this.dir, 'commit', '-q', '-m', message])
+    if (staged.trim()) {
+      await this.step('Saving your changes', git, [...who, '-C', this.dir, 'commit', '-q', '-m', message])
+      this.save({ saved: Date.now() })
+    }
   }
 
   // Builds the person's version and hands over to it.
@@ -278,8 +291,13 @@ export class Workshop {
     })
   }
 
-  // Moves the person's commits onto the release they now run. When the two disagree, the move is
-  // undone and the caller hands the job to an agent instead.
+  // Moves the person's commits onto the release they now run, and only keeps the result once it
+  // builds and passes the checks there. Along the way:
+  // - a change the release already makes drops out by itself, so a fix is never applied twice;
+  // - a change in a file the release also changed is listed for an agent to compare, since the
+  //   release may fix the same thing in another way;
+  // - anything that fails puts the branch back exactly as it was, and the standard app keeps
+  //   running meanwhile, so an update never leaves the person with a broken Lunchbox.
   update() {
     let conflict = false
     return this.job(async () => {
@@ -288,19 +306,69 @@ export class Workshop {
       const to = tagOf(app.getVersion())
       if (!from) throw new Error('Set up the Workshop first')
       if (from === to) return
+      const e = await env()
+      const run = async (args: string[]) => (await capture(git, ['-C', this.dir, ...args], 30000, e)).trim()
       await this.commit(git, 'Workshop changes')
       await this.step(`Fetching Lunchbox ${app.getVersion()}`, git, ['-C', this.dir, 'fetch', '--no-tags', REPO, `refs/tags/${to}:refs/tags/${to}`])
+      const before = await run(['rev-parse', BRANCH])
+      const mine = (await run(['log', '--reverse', '--format=%H %s', `${from}..${BRANCH}`])).split('\n').filter(Boolean).map((l) => ({ sha: l.slice(0, 40), subject: l.slice(41) }))
+      const undo = async () => {
+        await run(['rebase', '--abort']).catch(() => '')
+        await run(['checkout', '-q', BRANCH])
+        await run(['reset', '-q', '--hard', before])
+      }
       try {
-        await this.step('Moving your changes over', git, ['-C', this.dir, 'rebase', '--onto', to, from, BRANCH])
+        await this.step('Moving your changes over', git, ['-C', this.dir, 'rebase', '--empty=drop', '--onto', to, from, BRANCH])
       } catch {
-        await capture(git, ['-C', this.dir, 'rebase', '--abort'], 15000, await env())
+        await undo()
         conflict = true
         throw new Error(`Some of your changes touch code that changed in ${to}. An agent can bring them over by hand.`)
       }
-      this.save({ base: to })
-      await this.install(npm)
-      await this.build(npm)
+      // What survived the move, counted by name, since several saves can share one.
+      const left = new Map<string, number>()
+      for (const s of (await run(['log', '--format=%s', `${to}..${BRANCH}`])).split('\n').filter(Boolean)) left.set(s, (left.get(s) ?? 0) + 1)
+      const retired: string[] = []
+      for (const c of mine) {
+        const n = left.get(c.subject) ?? 0
+        if (n > 0) left.set(c.subject, n - 1)
+        else retired.push(c.subject)
+      }
+      const touched = new Set((await run(['diff', '--name-only', from, to])).split('\n').filter(Boolean))
+      const review: string[] = []
+      for (const sha of (await run(['log', '--format=%H', `${to}..${BRANCH}`])).split('\n').filter(Boolean)) {
+        const files = (await run(['show', '--name-only', '--format=', sha])).split('\n').filter(Boolean)
+        if (files.some((f) => touched.has(f))) review.push(await run(['log', '-1', '--format=%s', sha]))
+      }
+      let stage = 'install'
+      try {
+        await this.install(npm)
+        stage = 'check'
+        await this.step('Checking your changes on the new version', npm, ['run', 'typecheck'])
+        stage = 'test'
+        await this.step('Running the tests', npm, ['test'])
+        stage = 'build'
+        await this.build(npm)
+      } catch {
+        await undo()
+        conflict = true
+        const what = { install: 'what it needs does not install', check: 'they do not pass the typecheck', test: 'a test fails', build: 'they do not build' }[stage]
+        throw new Error(`Your changes moved over, but ${what} on ${to}. Lunchbox ${app.getVersion()} runs as it shipped until an agent brings them over.`)
+      }
+      this.save({ base: to, retired, review })
     }).then((s) => ({ ...s, conflict }))
+  }
+
+  // After the app itself updated: brings the person's version along by itself, so what they built
+  // and use is there again without a click. Only for people who chose to run their own version.
+  async follow() {
+    if (MINE || !this.saved.use || !this.ready() || this.saved.base === tagOf(app.getVersion())) return
+    const s = await this.update()
+    if (s.busy?.error) this.save({ failed: s.busy.error })
+  }
+
+  forget(what: 'retired' | 'review') {
+    this.save({ [what]: undefined })
+    return this.state()
   }
 
   // What goes with a suggestion: a summary of the files and the change itself.

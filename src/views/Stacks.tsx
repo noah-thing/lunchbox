@@ -18,6 +18,7 @@ const STYLES: { id: StackMode; name: string; line: string }[] = [
 const WHAT: Record<string, { add: string; person: string; hint?: string }> = {
   'login:codex': { add: 'Add a ChatGPT account', person: 'ChatGPT account' },
   'login:claude': { add: 'Add a Claude account', person: 'Claude account' },
+  'login:grok': { add: 'Add a Grok account', person: 'Grok account' },
 }
 
 export function Stacks({ go, say }: { go: (v: View) => void; say: (t: string) => void }) {
@@ -61,7 +62,7 @@ export function Stacks({ go, say }: { go: (v: View) => void; say: (t: string) =>
         <p className="hint rise" style={{ '--i': 2 } as CSSProperties}>That is Automatic. Each agent can also go In order or Evenly, and an account picked in the model menu goes first while the rest stay behind it as backup. Every account gets the same settings, skills, rules and tools as your own.</p>
 
         {live.map((s, i) => (
-          <StackCard key={s.id} stack={s} i={i + 3} adding={adding === s.id} setAdding={(on) => setAdding(on ? s.id : null)} say={say} />
+          <StackCard key={s.id} stack={s} i={i + 3} adding={adding === s.id} setAdding={(on) => setAdding(on ? s.id : null)} say={say} go={go} />
         ))}
 
         {empty.length > 0 && (
@@ -73,7 +74,7 @@ export function Stacks({ go, say }: { go: (v: View) => void; say: (t: string) =>
           </section>
         )}
         <p className="hint rise" style={{ '--i': live.length + 4 } as CSSProperties}>
-          Antigravity is not stacked: Google does not allow switching between accounts automatically. Other agents are set up in <button className="linkbtn" onClick={() => go({ name: 'agents' })}>Agents</button>.
+          Antigravity stacks Gemini API keys once it runs on one. Its Google sign in cannot be stacked: Antigravity keeps one Google login for the whole computer, and Google does not allow switching accounts automatically. A tool that is not here yet can be added in <button className="linkbtn" onClick={() => go({ name: 'agents' })}>Agents</button> as a connector, then stacked here.
         </p>
       </div>
     </div>
@@ -84,7 +85,7 @@ function Stat({ label, value, line }: { label: string; value: string; line: stri
   return <div className="stat"><small>{label}</small><b>{value}</b><span>{line}</span></div>
 }
 
-function StackCard({ stack, i, adding, setAdding, say }: { stack: Stack; i: number; adding: boolean; setAdding: (on: boolean) => void; say: (t: string) => void }) {
+function StackCard({ stack, i, adding, setAdding, say, go }: { stack: Stack; i: number; adding: boolean; setAdding: (on: boolean) => void; say: (t: string) => void; go: (v: View) => void }) {
   const agents = useApp((s) => s.agents)
   const what = WHAT[stack.id]
   const next = stack.accounts.find((a) => a.id === stack.next)
@@ -94,12 +95,12 @@ function StackCard({ stack, i, adding, setAdding, say }: { stack: Stack; i: numb
       <h2>
         <span className="stackname"><Mark seed={agentOf(stack.agent ?? '', agents).mark} size={14} />{stack.name}</span>
         <span className="quiet">{stack.accounts.length} account{stack.accounts.length === 1 ? '' : 's'}{next ? ` · the next turn goes to ${next.label}` : stack.accounts.length === 1 ? ' · add one more to stack' : ''}</span>
-        {!adding && !signing && <button className="btn small quiet" onClick={() => setAdding(true)}><IconPlus />{what?.add ?? 'Add a key'}</button>}
+        {!adding && !signing && <button className="btn small quiet" onClick={() => setAdding(true)}><IconPlus />{what?.add ?? (stack.kind === 'env' ? 'Add an account' : 'Add a key')}</button>}
       </h2>
       {stack.accounts.length > 1 && <Style stack={stack} say={say} />}
       <div className="settings">
         {stack.accounts.map((a, n) => <AccountRow key={a.id} stack={stack} a={a} n={n} say={say} />)}
-        {signing ? <Signing stack={stack} say={say} /> : adding && (stack.kind === 'key' ? <AddKey stack={stack} done={() => setAdding(false)} say={say} /> : <AddLogin stack={stack} done={() => setAdding(false)} say={say} />)}
+        {signing ? <Signing stack={stack} say={say} /> : adding && (stack.kind === 'key' ? <AddKey stack={stack} done={() => setAdding(false)} say={say} /> : stack.kind === 'env' ? <AddVars stack={stack} done={() => setAdding(false)} say={say} go={go} /> : <AddLogin stack={stack} done={() => setAdding(false)} say={say} />)}
       </div>
     </section>
   )
@@ -142,7 +143,7 @@ function AccountRow({ stack, a, n, say }: { stack: Stack; a: Account; n: number;
     : a.busy ? { text: a.busy > 1 ? `${a.busy} turns` : 'Working', tone: 'live' }
     : stack.next === a.id ? { text: 'Next', tone: '' }
     : { text: 'Ready', tone: 'off' }
-  const sub = [a.plan, a.masked].filter(Boolean).join(' · ')
+  const sub = [a.who, a.plan, a.masked].filter((x, k, all) => x && all.indexOf(x) === k).join(' · ')
   return (
     <div className={`setting seat${a.off ? ' paused' : ''}`}>
       <span className="seatno">{String(n + 1).padStart(2, '0')}</span>
@@ -152,6 +153,7 @@ function AccountRow({ stack, a, n, say }: { stack: Stack; a: Account; n: number;
           : <b onDoubleClick={() => setNaming(true)} title="Double click to rename">{a.label}{a.id === 'main' && <em className="maintag">Own</em>}{stack.prefer === a.id && <em className="maintag">First</em>}</b>}
         <span className="mono">{sub || (a.kind === 'login' ? 'Checking who is signed in' : '')}</span>
         {!!a.only?.length && <span className="seatonly">Only in {a.only.map(where).join(', ')}</span>}
+        {a.shares && <span className="seatonly">Same organization as {a.shares}, so it shares that key’s limits and adds no room</span>}
       </span>
       {a.used !== undefined && (
         <span className="seatuse" title={a.resets ? `Resets at ${clock(a.resets)}` : undefined}>
@@ -218,6 +220,28 @@ function AddKey({ stack, done, say }: { stack: Stack; done: () => void; say: (t:
       <input className="input" placeholder={first ? 'Name, like Personal' : 'Name, like Work'} value={label} onChange={(e) => setLabel(e.target.value)} />
       <input className="input mono grow" type="password" placeholder="Paste the API key" value={key} autoFocus onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') add(); if (e.key === 'Escape') done() }} />
       <button className="btn small" disabled={!key.trim() || busy} onClick={add}>{busy ? <><Loader size={10} />Checking</> : 'Add'}</button>
+      <button className="btn small quiet" onClick={done}>Cancel</button>
+    </div>
+  )
+}
+
+// Accounts for a connector of the person's own: the settings their tool reads to pick an account.
+function AddVars({ stack, done, say, go }: { stack: Stack; done: () => void; say: (t: string) => void; go: (v: View) => void }) {
+  const [label, setLabel] = useState('')
+  const [vars, setVars] = useState('')
+  const add = async () => {
+    try { await desk.call('stack:add-vars', stack.id, label, vars); say(`${label.trim() || 'The account'} joined the stack`); done() } catch (e) { say(reason(e)) }
+  }
+  const idea = `Let ${stack.name} take several accounts in Stacks: work out how it signs in and where it keeps its login, give each account a folder of its own the way Codex and Claude Code have, and sign in from the Stacks page.`
+  return (
+    <div className="setting seatadd varsadd">
+      <span className="seatno">{String(stack.accounts.length + 1).padStart(2, '0')}</span>
+      <span className="grow">
+        <input className="input" placeholder="Name, like Work" value={label} autoFocus onChange={(e) => setLabel(e.target.value)} />
+        <textarea className="input mono" rows={3} placeholder={'One setting a line, the way the tool reads it:\nOPENAI_API_KEY=sk-…\nAIDER_CONFIG=/Users/me/.aider-work.yml'} value={vars} onChange={(e) => setVars(e.target.value)} />
+        <span className="hint">Sealed on this computer and given to {stack.name} only when this account runs. For a tool that signs in through a browser, <button className="linkbtn" onClick={() => go({ name: 'workshop', idea })}>have the Workshop build it</button>.</span>
+      </span>
+      <button className="btn small" disabled={!vars.trim()} onClick={add}>Add</button>
       <button className="btn small quiet" onClick={done}>Cancel</button>
     </div>
   )
