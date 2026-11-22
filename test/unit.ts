@@ -2543,3 +2543,16 @@ test('stacks: every account works like the person’s own', async () => {
     else process.env.CLAUDE_CONFIG_DIR = before
   }
 })
+
+test('limits: Claude’s plan comes from its own turns, never the keychain', async () => {
+  const { planWindows } = await import('../electron/agents/parse')
+  const p = claudeLike()
+  p.line({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.09, resetsAt: 1795360200 }, seven_day: { utilization: 0.64, resetsAt: 1795424400 } } } })
+  assert.deepEqual(p.turn.plan, [
+    { id: '5h', label: '5 hours', used: 0.09, resets: 1795360200000 },
+    { id: 'week', label: 'Week', used: 0.64, resets: 1795424400000 },
+  ])
+  assert.deepEqual(planWindows({ five_hour: { utilization: 2, resets_at: '2026-11-21T23:00:00.776Z' }, seven_day_opus: null }, true), [{ id: '5h', label: '5 hours', used: 0.02, resets: Date.parse('2026-11-21T23:00:00.776Z') }])
+  const src = readFileSync(join(process.cwd(), 'electron', 'limits.ts'), 'utf8')
+  assert.ok(!/find-generic-password/.test(src), 'Lunchbox never asks the keychain for Claude Code’s login')
+})

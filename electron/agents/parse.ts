@@ -1,5 +1,5 @@
 import { cacheSaving, claudeCost, claudePrice, codexSaving, readSaving } from '../../shared/prices'
-import type { Act, Meter, Usage } from '../../shared/types'
+import type { Act, Meter, PlanWindow, Usage } from '../../shared/types'
 
 // Each CLI prints one JSON object per line. A parser folds those lines into a Turn and reports
 // what changed so the room can show text and activity while the agent is still working.
@@ -23,6 +23,8 @@ export type Turn = {
   last?: { read: number; written: number }
   // What this turn's five minute cache writes would have cost on top at the hour price.
   quick?: number
+  // The plan's windows as the provider reported them during the turn.
+  plan?: PlanWindow[]
 }
 
 // agents carries subagents as they change; each replaces the one with the same id. working is the
@@ -270,6 +272,12 @@ export function claudeLike(base?: Meter, resumed = false) {
         turn.acts.push(...acts)
         return acts.length || ended.length ? { acts: acts.length ? acts : undefined, agents: ended.length ? ended : undefined } : null
       }
+      // Claude Code reports the plan's windows with every request, so its usage is known without
+      // reading its login from the keychain.
+      case 'rate_limit_event': {
+        turn.plan = planWindows(o.rate_limit_info?.unifiedWindows)
+        return null
+      }
       case 'result': {
         const u = o.usage ?? {}
         const own = [u.input_tokens ?? 0, u.output_tokens ?? 0, u.cache_read_input_tokens ?? 0, u.cache_creation_input_tokens ?? 0, u.cache_creation?.ephemeral_1h_input_tokens ?? 0]
@@ -473,4 +481,20 @@ export function plain(text: string) {
   // Google closed the free personal sign in for Gemini CLI in November 2026.
   if (/IneligibleTierError|no longer supported for Gemini Code Assist for individuals/i.test(message)) return 'Google no longer lets Gemini CLI sign in with a personal Google account. Add Antigravity in Agents, the Google CLI that replaced it, or Gemini API with a free key from aistudio.google.com'
   return message.replace(/\s+/g, ' ').trim()
+}
+
+const WINDOW_LABELS: Record<string, [string, string]> = { five_hour: ['5h', '5 hours'], seven_day: ['week', 'Week'], seven_day_opus: ['week-opus', 'Week, Opus'], seven_day_sonnet: ['week-sonnet', 'Week, Sonnet'] }
+
+// Claude's windows as its stream and its cached usage report them: a share used (0 to 1 in the
+// stream, 0 to 100 in the cache) and when each resets (seconds, or a date).
+export function planWindows(raw: Record<string, { utilization?: number | null; resetsAt?: number; resets_at?: string } | null> | undefined, percent = false): PlanWindow[] | undefined {
+  if (!raw) return undefined
+  const out: PlanWindow[] = []
+  for (const [k, [id, label]] of Object.entries(WINDOW_LABELS)) {
+    const w = raw[k]
+    if (!w || typeof w.utilization !== 'number') continue
+    const resets = w.resetsAt ? w.resetsAt * 1000 : w.resets_at ? Date.parse(w.resets_at) : undefined
+    out.push({ id, label, used: percent ? w.utilization / 100 : w.utilization, resets })
+  }
+  return out.length ? out : undefined
 }

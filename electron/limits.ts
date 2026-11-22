@@ -1,11 +1,10 @@
-import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { PlanLimits, PlanWindow, Usage } from '../shared/types'
 import type { Store } from './store'
 import { env, launch, which } from './system'
+import { planWindows } from './agents/parse'
 import { snapshots, tallied, update, used as usedSince, type Tally } from './tally'
 
 // Plan limits as each provider reports them for the login its CLI already has: how much of the
@@ -18,7 +17,6 @@ const codexHome = () => process.env.CODEX_HOME ?? join(homedir(), '.codex')
 const grokHome = () => process.env.GROK_HOME ?? join(homedir(), '.grok')
 const read = (p: string) => { try { return readFileSync(p, 'utf8') } catch { return '' } }
 const json = <T>(p: string): T | null => { try { return JSON.parse(read(p)) as T } catch { return null } }
-const sh = (file: string, args: string[]) => new Promise<string>((ok) => execFile(file, args, { timeout: 6000 }, (_e, out) => ok(String(out ?? '').trim())))
 const get = async (url: string, headers: Record<string, string>, body?: unknown) => {
   const res = await fetch(url, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(8000) })
   if (!res.ok) throw Object.assign(new Error(`${res.status}`), { status: res.status })
@@ -26,17 +24,39 @@ const get = async (url: string, headers: Record<string, string>, body?: unknown)
 }
 const span = (seconds: number) => (seconds >= 6 * 86400 ? 'Week' : seconds >= 86400 ? `${Math.round(seconds / 86400)} days` : `${Math.round(seconds / 3600)} hours`)
 
-// A login in another config folder keeps its keychain item under a name ending in a hash of
-// that folder.
+// Claude's windows as Lunchbox last saw them in a turn, per config folder ('' for the person's own).
+const seen = new Map<string, { at: number; windows: PlanWindow[] }>()
+export function observe(dir: string | undefined, windows: PlanWindow[]) {
+  seen.set(dir ?? '', { at: Date.now(), windows })
+}
+
+const planOf = (tier: string, kind?: string) => (/max_20x/.test(tier) ? 'Max 20x' : /max_5x/.test(tier) ? 'Max 5x' : kind ? kind.replace(/^\w/, (c) => c.toUpperCase()) : undefined)
+
+// On a Mac, Claude Code's login sits in the keychain, and Claude Code rewrites that item each time
+// it renews the login, which drops any "Always Allow" and asked the person for their password
+// again and again. So Lunchbox never reads it there. Claude Code reports the plan's windows in
+// every turn Lunchbox runs, and keeps the last ones it fetched in its own settings file; the newer
+// of the two is shown, marked as old when it is.
+function claudeSeen(dir?: string): PlanLimits {
+  const conf = json<{ cachedUsageUtilization?: { fetchedAtMs?: number; utilization?: Record<string, never> }; oauthAccount?: { organizationRateLimitTier?: string; billingType?: string } }>(
+    dir ? join(dir, '.claude.json') : process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json'))
+  const plan = planOf(String(conf?.oauthAccount?.organizationRateLimitTier ?? ''))
+  const cached = conf?.cachedUsageUtilization
+  const fromFile = cached?.fetchedAtMs ? { at: cached.fetchedAtMs, windows: planWindows(cached.utilization, true) ?? [] } : null
+  const mine = seen.get(dir ?? '')
+  const best = [mine, fromFile].filter((x): x is { at: number; windows: PlanWindow[] } => !!x && x.windows.length > 0).sort((a, b) => b.at - a.at)[0]
+  if (!best) return { agent: 'claude', plan, windows: [], at: Date.now(), error: conf?.oauthAccount ? 'Shows after Claude’s next turn' : 'Not signed in to a Claude plan' }
+  // A window that has reset since is empty again.
+  const windows = best.windows.map((w) => (w.resets && w.resets < Date.now() ? { ...w, used: 0, resets: undefined } : w))
+  return { agent: 'claude', plan, windows, at: best.at, stale: Date.now() - best.at > 15 * 60e3 }
+}
+
 async function claude(dir?: string): Promise<PlanLimits> {
-  let raw = ''
-  const service = dir ? `Claude Code-credentials-${createHash('sha256').update(dir).digest('hex').slice(0, 8)}` : 'Claude Code-credentials'
-  if (process.platform === 'darwin') raw = await sh('/usr/bin/security', ['find-generic-password', '-s', service, '-w'])
-  if (!raw) raw = read(join(dir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), '.credentials.json'))
+  if (process.platform === 'darwin') return claudeSeen(dir)
+  const raw = read(join(dir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), '.credentials.json'))
   const auth = (() => { try { return JSON.parse(raw).claudeAiOauth } catch { return null } })()
   if (!auth?.accessToken) return { agent: 'claude', windows: [], at: Date.now(), error: 'Not signed in to a Claude plan' }
-  const tier = String(auth.rateLimitTier ?? '')
-  const plan = /max_20x/.test(tier) ? 'Max 20x' : /max_5x/.test(tier) ? 'Max 5x' : auth.subscriptionType ? String(auth.subscriptionType).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined
+  const plan = planOf(String(auth.rateLimitTier ?? ''), auth.subscriptionType ? String(auth.subscriptionType) : undefined)
   try {
     const u = await get('https://api.anthropic.com/api/oauth/usage', { authorization: `Bearer ${auth.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20', 'user-agent': 'lunchbox' })
     const windows: PlanWindow[] = []

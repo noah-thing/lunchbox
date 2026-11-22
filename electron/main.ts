@@ -23,7 +23,7 @@ import { Browser, type Device } from './browser'
 import { Toolbox } from './tools'
 import { Store, type Cipher } from './store'
 import { cancelPull, pull, start } from './local'
-import { accountLimits, Limits, pressure } from './limits'
+import { accountLimits, Limits, observe, pressure } from './limits'
 import { allowed, claudeDir, found, read, resumes, room as roomFrom } from './import'
 import { Workshop } from './workshop'
 import { commands, expand } from './commands'
@@ -693,7 +693,16 @@ app.whenReady().then(async () => {
     emit('limits', l)
     emit('ledger', engine.ledger())
   }, () => engine.agents.filter((a) => a.found && a.via === 'cli').map((a) => a.id))
-  engine = new Engine(store, { emit, notify, packs, tools, turned: (who, u) => limits.turned(who, u), flow: (f) => flows?.put(f) }, hands, new Snapshots(join(app.getPath('userData'), 'checkpoints')))
+  engine = new Engine(store, {
+    emit, notify, packs, tools, turned: (who, u) => limits.turned(who, u), flow: (f) => flows?.put(f),
+    // A turn's own report of the plan keeps Pool and the stack router current without the keychain.
+    planned: (who, seat, windows) => {
+      const home = seat?.env && Object.values(seat.env)[0]
+      if (who === 'claude') observe(home, windows)
+      if (seat && seat.id !== 'main') stacks.note(seat.stack, seat.id, pressure({ agent: who, windows, at: Date.now() }))
+      else if (who === 'claude') limits.poll('claude').catch(() => {})
+    },
+  }, hands, new Snapshots(join(app.getPath('userData'), 'checkpoints')))
   engine.stacks = stacks
   flows = new Flows(store, engine, { emit, notify })
   count = new Count(store)

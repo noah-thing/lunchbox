@@ -31,6 +31,8 @@ import { binsOf, instead, reach, refusals, REFUSED, shims, type Reach } from './
 type Hooks = {
   emit(channel: string, payload: unknown): void
   turned?(agent: string, usage: Usage): void
+  // The plan's windows an agent reported during a turn, and the account it ran on.
+  planned?(agent: string, seat: Seat | null, windows: import('../../shared/types').PlanWindow[]): void
   notify(title: string, body: string, room: string): void
   packs(): Pack[]
   // Tools from outside the room: the built-in browser and any MCP servers the person connected.
@@ -1053,6 +1055,7 @@ export class Engine {
     this.stacks?.begin(seat)
     try {
       r = await running.done
+      if (r.plan) this.hooks.planned?.(who, seat, r.plan)
       // Whatever a tool or model leaves in its output that was never meant to be read goes here,
       // before the reply is shown, stored, remembered or handed to another agent.
       r = { ...r, text: clean(r.text) }
