@@ -46,8 +46,10 @@ function claudeSeen(dir?: string): PlanLimits {
   const mine = seen.get(dir ?? '')
   const best = [mine, fromFile].filter((x): x is { at: number; windows: PlanWindow[] } => !!x && x.windows.length > 0).sort((a, b) => b.at - a.at)[0]
   if (!best) return { agent: 'claude', plan, windows: [], at: Date.now(), error: conf?.oauthAccount ? 'Shows after Claude’s next turn' : 'Not signed in to a Claude plan' }
-  // A window that has reset since is empty again.
-  const windows = best.windows.map((w) => (w.resets && w.resets < Date.now() ? { ...w, used: 0, resets: undefined } : w))
+  // A window that has reset since the reading says nothing about now, so it is left out rather
+  // than shown as empty.
+  const windows = best.windows.filter((w) => !w.resets || w.resets > Date.now())
+  if (!windows.length) return { agent: 'claude', plan, windows: [], at: Date.now(), error: 'Shows after Claude’s next turn' }
   return { agent: 'claude', plan, windows, at: best.at, stale: Date.now() - best.at > 15 * 60e3 }
 }
 
@@ -326,8 +328,9 @@ export class Limits {
     for (const w of timed) {
       const key = `${id}:${w.id}`
       const pct = (w.share ?? w.used) * 100
-      const now = spent(from(w))
-      keep(key, { at: Date.now(), pct, units: now.units, start: from(w) })
+      // A reading is paired with the tokens spent up to when it was taken, not up to now.
+      const now = spent(from(w), l.at)
+      keep(key, { at: l.at, pct, units: now.units, start: from(w) })
       const units = windowSize(this.store.calib[key] as Reading[], w.id === '5h' ? 8 : 4) ?? roughSize(now.units, pct)
       w.allowance = units
       w.currency = id === 'codex' ? 'credits' : 'usd'
