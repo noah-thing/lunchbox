@@ -389,7 +389,8 @@ test('detection: a broken link, a file that cannot run, a tool that fails and on
   symlinkSync(join(bin, 'gone-away'), join(bin, 'claude'))
   script('codex', 'echo "codex 9.9.9"', 0o644)
   script('grok', 'echo "grok: cannot find its runtime" >&2; exit 127')
-  script('gemini', 'echo "gemini 3.1.0"')
+  script('agy', 'echo "agy 3.1.0"')
+  script('gemini', 'echo "gemini 0.46.0"')
   script('slow', '/bin/sleep 5; echo "slow 1.0.0"')
   const before = process.env.LUNCHBOX_PATH
   process.env.LUNCHBOX_PATH = bin
@@ -402,14 +403,15 @@ test('detection: a broken link, a file that cannot run, a tool that fails and on
     assert.equal(runnable(join(bin, 'claude')), false)
     assert.equal(await which('grok'), join(bin, 'grok'))
     assert.deepEqual(await probe(join(bin, 'grok')), { ok: false, version: '' })
-    assert.deepEqual(await probe(join(bin, 'gemini')), { ok: true, version: '3.1.0' })
+    assert.deepEqual(await probe(join(bin, 'agy')), { ok: true, version: '3.1.0' })
     assert.equal((await probe(join(bin, 'slow'), 300)).ok, false, 'one that does not answer in time counts as not starting')
 
     const agents = await detect({}, {}, {})
     const of = (id: string) => agents.find((a) => a.id === id)!
-    assert.deepEqual([of('claude').found, of('codex').found, of('grok').found, of('gemini').found], [false, false, false, true])
-    assert.equal(of('gemini').ready, true)
-    assert.equal(of('gemini').version, '3.1.0')
+    assert.deepEqual([of('claude').found, of('codex').found, of('grok').found, of('antigravity').found], [false, false, false, true])
+    assert.equal(of('antigravity').ready, true, 'Antigravity runs on the Google login agy already has')
+    assert.equal(of('antigravity').version, '3.1.0')
+    assert.equal(agents.find((a) => a.id === 'gemini'), undefined, 'Gemini CLI is gone even where it is installed')
     assert.match(of('grok').note ?? '', /does not start/)
     assert.equal(of('claude').note, undefined, 'nothing is said about a tool that is simply not there')
     assert.equal(agents.filter((a) => a.via === 'cli' && a.found).length, 1, 'the count is only what is real')

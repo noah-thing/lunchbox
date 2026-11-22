@@ -366,96 +366,57 @@ export function codex(model = '', base?: Meter, resumed = false) {
   return { turn, line }
 }
 
-// Gemini CLI headless stream-json: init, message deltas, tool_use / tool_result pairs, result.
-export function gemini() {
-  const turn = newTurn()
-  const pending = new Map<string, { name: string; input: Record<string, unknown> }>()
-  function line(o: any): Update | null {
-    switch (o.type) {
-      case 'init':
-        return null
-      case 'message':
-        if (o.role === 'assistant' && o.content) {
-          turn.text += o.content
-          return { delta: o.content }
-        }
-        return null
-      case 'tool_use':
-        pending.set(o.tool_id, { name: o.tool_name, input: o.parameters ?? {} })
-        return { working: `${o.tool_name} ${detail(o.parameters)}`.trim() }
-      case 'tool_result': {
-        const call = pending.get(o.tool_id)
-        if (!call) return null
-        pending.delete(o.tool_id)
-        const act = toAct(call.name, call.input, toolText(o.output ?? o.error?.message ?? ''), o.status !== 'success')
-        turn.acts.push(act)
-        return { acts: [act] }
-      }
-      case 'error':
-        if (o.severity !== 'warning') turn.error = o.message
-        return null
-      case 'result': {
-        const s = o.stats ?? {}
-        // input_tokens counts the cached part too; `input` is what was billed in full.
-        const cached = s.cached ?? s.cached_tokens ?? 0
-        turn.usage = { input: s.input ?? Math.max(0, (s.input_tokens ?? 0) - cached), output: s.output_tokens ?? 0, cached, cost: 0 }
-        if (o.status && o.status !== 'success') turn.error ??= o.error?.message ?? 'Gemini stopped'
-        return null
-      }
-    }
-    return null
-  }
-  return { turn, line }
-}
-
 // Antigravity names its tool inputs in Pascal case; these are the ones the room shows.
 const AGY_FIELDS: Record<string, string> = { CommandLine: 'command', AbsolutePath: 'file_path', TargetFile: 'file_path', Path: 'path', SearchPath: 'path', DirectoryPath: 'path', Query: 'query', Url: 'url', Pattern: 'pattern' }
 const agyInput = (p: Record<string, unknown> = {}) => Object.fromEntries(Object.entries(p).map(([k, v]) => [AGY_FIELDS[k] ?? k, v]))
 
-// Antigravity CLI stream-json: init, then a step_update for each step as it starts and ends (text
-// arrives as deltas on agent_response steps), then result.
+// Antigravity over ACP: session/update notifications as the turn runs. Text streams as message
+// chunks; a tool call opens, may wait on a permission, and ends completed or failed. Usage comes
+// with the answer to session/prompt, which the runner hands to done().
 export function antigravity() {
   const turn = newTurn()
-  function line(o: any): Update | null {
-    switch (o.event) {
-      case 'init':
-        turn.session = o.conversation_id
-        turn.model = o.init?.model
-        return null
-      case 'step_update': {
-        const s = o.step_update ?? {}
-        if (s.step_type === 'agent_response') {
-          if (!s.text_delta) return null
-          turn.text += s.text_delta
-          return { delta: s.text_delta }
-        }
-        if (s.step_type !== 'tool') return null
-        const name = s.tool_name ?? s.tool_info?.name ?? 'tool'
-        const input = agyInput(s.tool_info?.parameters)
-        if (s.state === 'ACTIVE') return { working: `${name} ${detail(input)}`.trim() }
-        if (s.state !== 'DONE' && s.state !== 'ERROR') return null
-        const error = s.tool_info?.error?.message ?? ''
-        if (/denied permission/i.test(error)) turn.denied.push(name + (input.command ? `(${String(input.command).split(' ').slice(0, 2).join(' ')}:*)` : ''))
+  const calls = new Map<string, { name: string; input: Record<string, unknown> }>()
+  function update(u: any): Update | null {
+    switch (u?.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const text = u.content?.type === 'text' ? u.content.text ?? '' : ''
+        if (!text) return null
+        turn.text += text
+        return { delta: text }
+      }
+      case 'tool_call':
+      case 'tool_call_update': {
+        const id = String(u.toolCallId ?? '')
+        const known = calls.get(id)
+        const name = u.name ?? known?.name ?? u.kind ?? 'tool'
+        const input = u.rawInput || u.args ? agyInput(u.rawInput ?? u.args) : known?.input ?? {}
+        calls.set(id, { name, input })
+        if (u.status === 'pending' || u.status === 'in_progress') return { working: `${name} ${detail(input)}`.trim() }
+        if (u.status !== 'completed' && u.status !== 'failed') return null
+        calls.delete(id)
+        const raw = u.rawOutput?.output ?? u.rawOutput?.error ?? toolText((u.content ?? []).map((c: any) => c?.content))
         // Commands come back with when they ran and their exit line in front of what they printed.
-        const out = toolText(s.tool_info?.output ?? error).replace(/^Created At:[^\n]*\nCompleted At:[^\n]*\n/, '').replace(/\n\nCommand output:\n/, '\n')
-        const act = toAct(name, input, out, s.state === 'ERROR')
+        const out = String(raw ?? '').replace(/^Created At:[^\n]*\nCompleted At:[^\n]*\n/, '').replace(/\n\nCommand output:\n/, '\n')
+        const act = toAct(name, input, out, u.status === 'failed')
         turn.acts.push(act)
         return { acts: [act], working: '' }
-      }
-      case 'result': {
-        const r = o.result ?? {}
-        const u = r.usage ?? {}
-        // input_tokens leaves out what was read from cache; thinking is billed as output.
-        turn.usage = { input: u.input_tokens ?? 0, output: (u.output_tokens ?? 0) + (u.thinking_tokens ?? 0), cached: u.cache_read_tokens ?? 0, cost: 0 }
-        turn.session ??= r.conversation_id
-        if (r.status && r.status !== 'SUCCESS') turn.error ??= r.error ?? 'Antigravity stopped'
-        if (!turn.text && r.response) turn.text = r.response
-        return null
       }
     }
     return null
   }
-  return { turn, line }
+  // A refused permission is kept the way the other agents name theirs, so the room can offer it.
+  function refused(call: any) {
+    const input = agyInput(call?.rawInput ?? call?.args)
+    turn.denied.push((call?.name ?? 'tool') + (input.command ? `(${String(input.command).split(' ').slice(0, 2).join(' ')}:*)` : ''))
+  }
+  function done(r: any) {
+    const u = r?.usage ?? {}
+    // inputTokens leaves out what was read from cache; thinking is billed as output.
+    turn.usage = { input: u.inputTokens ?? 0, output: (u.outputTokens ?? 0) + (u.thoughtTokens ?? 0), cached: u.cachedReadTokens ?? 0, cost: 0 }
+    if (r?.stopReason === 'max_tokens') turn.error ??= 'Antigravity ran out of room for its answer'
+    else if (r?.stopReason === 'refusal') turn.error ??= 'Antigravity refused this request'
+  }
+  return { turn, update, refused, done }
 }
 
 // Limits read differently in every CLI. Anything that says the plan or quota is used up counts,

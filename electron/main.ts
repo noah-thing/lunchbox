@@ -285,6 +285,17 @@ function wire() {
     await engine.refresh()
     return { keyMode: agyKeyMode(), hasKey: true }
   })
+  // Back to the Google account agy is signed in to: only modelProvider leaves its settings.
+  h('agents:agy-login', async () => {
+    const file = agySettings()
+    if (existsSync(file)) {
+      const current = JSON.parse(readFileSync(file, 'utf8'))
+      if (current.modelProvider === 'gemini') delete current.modelProvider
+      writeFileSync(file, JSON.stringify(current, null, 2), { mode: 0o600 })
+    }
+    await engine.refresh()
+    return { keyMode: agyKeyMode(), hasKey: !!store.keys().google }
+  })
   h('agents:efforts', (id: string, model?: string) => effortsFor(id, typeof model === 'string' && model ? model : undefined).catch(() => []))
   h('rooms', () => engine.summaries())
   h('room', (id: string) => ({ meta: store.room(id), events: store.events(id), live: engine.live(id) }))

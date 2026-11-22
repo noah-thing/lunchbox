@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, relative } from 'node:path'
+import { basename, join } from 'node:path'
 import type { AgentCommand } from '../shared/types'
 
 // The slash commands people have set up in their agents: Claude Code's commands and skills,
@@ -73,19 +73,6 @@ function codexPrompts(dir: string): AgentCommand[] {
   }).filter((c) => c.name && c.body.trim())
 }
 
-// Gemini CLI keeps commands as TOML with a prompt and a description; a folder becomes a namespace.
-function geminiCommands(dir: string, where: string): AgentCommand[] {
-  return files(dir, '.toml', 3).flatMap((f) => {
-    const text = read(f)
-    const prompt = text.match(/^prompt\s*=\s*(?:"""([\s\S]*?)"""|'''([\s\S]*?)'''|"((?:[^"\\]|\\.)*)")/m)
-    if (!prompt) return []
-    const description = text.match(/^description\s*=\s*"((?:[^"\\]|\\.)*)"/m)?.[1] ?? ''
-    const body = (prompt[1] ?? prompt[2] ?? JSON.parse(`"${prompt[3]}"`)).slice(0, MAX)
-    const name = relative(dir, f).replace(/\.toml$/, '').split(/[\\/]/).join(':')
-    return [{ name: slug(name), agent: 'gemini', from: `Gemini CLI command, ${where}`, description: description || firstLine(body), body, kind: 'prompt' as const }]
-  })
-}
-
 const firstLine = (s: string) => s.split('\n').map((l) => l.replace(/^#+\s*/, '').trim()).find(Boolean)?.slice(0, 140) ?? ''
 
 // Read again at most every few seconds per folder: the box asks on every room it opens.
@@ -105,11 +92,9 @@ function scan(folder?: string): AgentCommand[] {
   const all = [
     ...(folder ? claudeCommands(join(folder, '.claude', 'commands'), 'this folder') : []),
     ...(folder ? claudeSkills(join(folder, '.claude', 'skills'), 'this folder') : []),
-    ...(folder ? geminiCommands(join(folder, '.gemini', 'commands'), 'this folder') : []),
     ...claudeCommands(join(h, '.claude', 'commands'), 'yours'),
     ...claudeSkills(join(h, '.claude', 'skills'), 'yours'),
     ...codexPrompts(join(process.env.CODEX_HOME || join(h, '.codex'), 'prompts')),
-    ...geminiCommands(join(h, '.gemini', 'commands'), 'yours'),
   ]
   // The folder's own command wins over one of the same name and agent from the home folder.
   const seen = new Set<string>()

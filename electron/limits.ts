@@ -95,46 +95,6 @@ function fromRollouts(): PlanLimits {
   return { agent: 'codex', windows: [], at: Date.now(), error: 'Could not reach OpenAI' }
 }
 
-// Google publishes Gemini CLI's quota as requests a day: 1,000 with a personal Google login,
-// 250 on a free API key. Gemini CLI logs every model reply, so today's count is read from there.
-// The day turns over at midnight Pacific time.
-async function gemini(): Promise<PlanLimits> {
-  const settings = json<{ security?: { auth?: { selectedType?: string } }; selectedAuthType?: string }>(join(homedir(), '.gemini', 'settings.json'))
-  const mode = settings?.security?.auth?.selectedType ?? settings?.selectedAuthType ?? ''
-  const limit = mode === 'oauth-personal' ? 1000 : mode === 'gemini-api-key' ? 250 : 0
-  if (!limit) return { agent: 'gemini', windows: [], at: Date.now(), error: 'Signed in a way Google does not publish a limit for' }
-  const start = pacificMidnight()
-  const n = geminiRequests(start)
-  return {
-    agent: 'gemini', plan: mode === 'oauth-personal' ? 'Google account' : 'Free API key', at: Date.now(),
-    windows: [{ id: 'day', label: 'Day', used: Math.min(1, n / limit), resets: start + 86400e3, total: limit, unit: 'requests' }],
-  }
-}
-
-function pacificMidnight() {
-  const now = new Date()
-  const la = new Date(now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }))
-  const midnight = new Date(la)
-  midnight.setHours(0, 0, 0, 0)
-  return now.getTime() - (la.getTime() - midnight.getTime())
-}
-
-function geminiRequests(since: number) {
-  const root = join(homedir(), '.gemini', 'tmp')
-  const seen = new Set<string>()
-  for (const project of (() => { try { return readdirSync(root) } catch { return [] } })()) {
-    const dir = join(root, project, 'chats')
-    for (const name of (() => { try { return readdirSync(dir) } catch { return [] } })()) {
-      const path = join(dir, name)
-      try { if (statSync(path).mtimeMs < since) continue } catch { continue }
-      for (const m of read(path).matchAll(/"id":"([0-9a-f]{16,})","timestamp":"([^"]+)","type":"gemini"/g)) {
-        if (Date.parse(m[2]) >= since) seen.add(m[1])
-      }
-    }
-  }
-  return seen.size
-}
-
 // Grok Build bills from one weekly credit pool shared with Grok's other products. Its login
 // renews itself whenever Grok runs; `grok models` is the cheapest run, it uses no credits.
 async function grok(): Promise<PlanLimits> {
@@ -170,7 +130,7 @@ async function grok(): Promise<PlanLimits> {
 let envCache: Record<string, string | undefined> = {}
 env().then((e) => { envCache = e })
 
-const READERS: Record<string, () => Promise<PlanLimits>> = { claude, codex, gemini, grok }
+const READERS: Record<string, () => Promise<PlanLimits>> = { claude, codex, grok }
 
 const DAY = 86400e3
 const LENGTH: Record<string, number> = { '5h': 5 * HOUR, day: DAY, week: 7 * DAY, month: 30 * DAY }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { antigravity, claudeLike, codex, gemini, limitOf, plain, reason } from '../electron/agents/parse'
+import { antigravity, claudeLike, codex, limitOf, plain, reason } from '../electron/agents/parse'
 import { wallWhy } from '../shared/wall'
 import { check } from '../electron/room/proof'
 import { prompt } from '../electron/room/context'
@@ -539,79 +539,84 @@ test('savings: hour long cache writes cost double, not a quarter extra', () => {
   assert.equal(cacheSaving('gpt-6', 100000, 0), null, 'unknown prices stay in tokens')
 })
 
-test('savings: Gemini CLI cached tokens are not counted twice', () => {
-  const p = gemini()
-  p.line({ type: 'result', status: 'success', stats: { total_tokens: 1300, input_tokens: 1200, output_tokens: 100, cached: 800, input: 400 } })
-  assert.deepEqual([p.turn.usage.input, p.turn.usage.cached], [400, 800])
-  const q = gemini()
-  q.line({ type: 'result', status: 'success', stats: { input_tokens: 1200, output_tokens: 100, cached: 800 } })
-  assert.equal(q.turn.usage.input, 400)
-})
-
-// Lines as agy 1.5.13 prints them with --output-format stream-json.
-test('antigravity: text, commands, a refused command and usage', () => {
+// Notifications as agy acp 1.5.14 sends them during a turn.
+test('antigravity: ACP text, commands, a refused command and usage', () => {
   const p = antigravity()
-  const step = (s: object) => p.line({ event: 'step_update', step_update: { conversation_id: 'c1', ...s } })
-  p.line({ event: 'init', conversation_id: 'c1', init: { model: 'gemini-3.8-flash-low', cwd: '/w', tools: ['run_command'], permission_mode: 'request-review' } })
-  assert.deepEqual(step({ step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'echo hi' } } }), { working: 'run_command echo hi' })
-  step({ step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'echo hi' }, output: 'Created At: 2026-11-20T10:42:36+01:00\nCompleted At: 2026-11-20T10:42:36+01:00\nCommand exited with code 0.\n\nCommand output:\nhi\r\n' } })
-  step({ step_index: 3, state: 'DONE', step_type: 'tool', tool_name: 'write_to_file', tool_info: { name: 'write_to_file', parameters: { TargetFile: '/w/a.txt' } } })
-  step({ step_index: 4, state: 'ERROR', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'touch u.txt' }, error: { type: 'TOOL_ERROR', message: 'permission check failed for unsandboxed "touch u.txt": user denied permission to run command:\ntouch u.txt' } } })
-  step({ step_index: 5, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'do' })
-  step({ step_index: 5, state: 'DONE', step_type: 'agent_response', text_delta: 'ne', usage: { input_tokens: 10 } })
-  p.line({ event: 'result', result: { conversation_id: 'c1', status: 'SUCCESS', response: 'done', usage: { input_tokens: 2195, output_tokens: 67, thinking_tokens: 11, cache_read_tokens: 14126 } } })
+  const call = { toolCallId: 'c1', name: 'run_command', kind: 'execute', rawInput: { CommandLine: 'ls -1 | wc -l' } }
+  assert.deepEqual(p.update({ sessionUpdate: 'tool_call', ...call, status: 'in_progress' }), { working: 'run_command ls -1 | wc -l' })
+  p.update({ sessionUpdate: 'tool_call_update', ...call, status: 'completed', rawOutput: { output: 'Created At: 2026-11-22T13:45:37+01:00\nCompleted At: 2026-11-22T13:45:37+01:00\nCommand exited with code 0.\n\nCommand output:\n       2\r\n', exit_code: 0 } })
+  p.update({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'write_to_file', kind: 'edit', status: 'pending', rawInput: { TargetFile: '/w/a.txt' } })
+  p.update({ sessionUpdate: 'tool_call_update', toolCallId: 'c2', status: 'completed' })
+  p.refused({ name: 'run_command', rawInput: { CommandLine: 'touch u.txt' } })
+  p.update({ sessionUpdate: 'usage_update', used: 11054, size: 1048576 })
+  assert.deepEqual(p.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'do' } }), { delta: 'do' })
+  p.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ne' } })
+  p.done({ stopReason: 'end_turn', usage: { inputTokens: 15638, outputTokens: 236, cachedReadTokens: 18000, thoughtTokens: 156 } })
   const t = p.turn
   assert.equal(t.text, 'done')
-  assert.equal(t.session, 'c1')
-  assert.equal(t.model, 'gemini-3.8-flash-low')
-  assert.deepEqual(t.acts[0], { t: 'cmd', command: 'echo hi', exit: 0, out: 'Command exited with code 0.\nhi\r\n' })
-  assert.deepEqual(t.acts[1], { t: 'edit', path: '/w/a.txt', change: 'write' })
-  assert.equal(t.acts[2].t === 'cmd' && t.acts[2].exit, 1)
+  assert.deepEqual(t.acts[0], { t: 'cmd', command: 'ls -1 | wc -l', exit: 0, out: 'Command exited with code 0.\n       2\r\n' })
+  assert.deepEqual(t.acts[1], { t: 'edit', path: '/w/a.txt', change: 'write' }, 'a finished call keeps the input it started with')
   assert.deepEqual(t.denied, ['run_command(touch u.txt:*)'])
-  assert.deepEqual(t.usage, { input: 2195, output: 78, cached: 14126, cost: 0 })
+  assert.deepEqual(t.usage, { input: 15638, output: 392, cached: 18000, cost: 0 })
   assert.equal(t.error, undefined)
 })
 
-test('antigravity: models are listed once, with effort picked beside them', async () => {
-  const { learnAgyModels, agyChoice } = await import('../electron/agents/index')
-  const listed = learnAgyModels('gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n')
-  assert.deepEqual(listed, ['gemini-3.8-flash', 'claude-sonnet-4-6'])
-  assert.deepEqual(agyChoice('gemini-3.8-flash', 'high'), ['--model', 'gemini-3.8-flash', '--effort', 'high'])
-  assert.deepEqual(agyChoice('gemini-3.8-flash', 'max'), ['--model', 'gemini-3.8-flash'], 'a level the model lacks is left out')
-  assert.deepEqual(agyChoice('gemini-3.8-flash-high', 'low'), ['--model', 'gemini-3.8-flash', '--effort', 'low'], 'an id saved with its effort follows the effort picked')
-  assert.deepEqual(agyChoice('gemini-3.8-flash-high', undefined), ['--model', 'gemini-3.8-flash', '--effort', 'high'])
-  assert.deepEqual(agyChoice('claude-sonnet-4-6', 'high'), ['--model', 'claude-sonnet-4-6'], 'models with no effort setting never get one')
-  assert.deepEqual(agyChoice(undefined, 'high'), [])
+test('antigravity: models are listed once, and a pick finds its id at the level asked', async () => {
+  const { learnAgyModels } = await import('../electron/agents/index')
+  const { modelId } = await import('../electron/agents/acp')
+  const listed = learnAgyModels('gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n')
+  assert.deepEqual(listed, ['gemini-3.8-flash', 'claude-sonnet-4-6', 'gpt-oss-120b'])
+  const ids = ['gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low', 'claude-sonnet-4-6', 'gpt-oss-120b-medium']
+  assert.equal(modelId(ids, 'gemini-3.8-flash', 'low'), 'gemini-3.8-flash-low')
+  assert.equal(modelId(ids, 'gemini-3.8-flash', 'max'), 'gemini-3.8-flash-high', 'a level the model lacks falls back to one it has')
+  assert.equal(modelId(ids, 'gemini-3.8-flash-high', 'low'), 'gemini-3.8-flash-low', 'an id saved with its level follows the level picked')
+  assert.equal(modelId(ids, 'claude-sonnet-4-6', 'high'), 'claude-sonnet-4-6')
+  assert.equal(modelId(ids, 'gpt-oss-120b', undefined), 'gpt-oss-120b-medium')
+  assert.equal(modelId(ids, undefined, 'high'), undefined)
 })
 
-test('antigravity: never starts on a Google login, only on a Gemini API key', async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
+// The fake server stands in for agy; node runs it as ./acp, the argument agy itself is given.
+async function agyTurn(access: 'plan' | 'full', extra: Record<string, unknown> = {}) {
+  const { mkdtempSync, copyFileSync, readFileSync, existsSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
-  const { run, agyKeyMode, AGY_NEEDS_KEY } = await import('../electron/agents/index')
-  // Windows takes the home folder from USERPROFILE, everywhere else from HOME.
-  const home = process.env.HOME, profile = process.env.USERPROFILE
-  process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'lb-agy-'))
-  try {
-    assert.equal(agyKeyMode(), false)
-    const r = await run('antigravity', { prompt: 'hi', system: '', cwd: process.env.HOME, access: 'plan' }, { google: 'AIza-test' }, () => {}).done
-    if (!/not installed/.test(r.error ?? '')) assert.equal(r.error, AGY_NEEDS_KEY, 'signed in with a Google account, agy is not started')
-    mkdirSync(join(process.env.HOME, '.gemini', 'antigravity-cli'), { recursive: true })
-    writeFileSync(join(process.env.HOME, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({ modelProvider: 'gemini' }))
-    assert.equal(agyKeyMode(), true)
-    const keyless = await run('antigravity', { prompt: 'hi', system: '', cwd: process.env.HOME, access: 'plan' }, {}, () => {}).done
-    if (!/not installed/.test(keyless.error ?? '') && !process.env.GEMINI_API_KEY) assert.equal(keyless.error, AGY_NEEDS_KEY, 'key mode without a key does not start either')
-  } finally {
-    process.env.HOME = home
-    if (profile === undefined) delete process.env.USERPROFILE
-    else process.env.USERPROFILE = profile
-  }
+  const { acp } = await import('../electron/agents/acp')
+  const dir = mkdtempSync(join(tmpdir(), 'lb-acp-'))
+  copyFileSync(join(process.cwd(), 'test', 'fake-agy-acp.mjs'), join(dir, 'acp'))
+  const logFile = join(dir, 'log.jsonl')
+  const updates: unknown[] = []
+  const t = acp({ path: process.execPath, cwd: dir, env: { ...process.env, FAKE_AGY_LOG: logFile }, access, prompt: 'next', full: 'rules\n\nnext', ...extra }, (u) => updates.push(u))
+  const { turn } = await t.done
+  const sent = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
+  return { turn, sent, updates }
+}
+
+test('antigravity: Full access allows what agy asks, on the model and level picked', async () => {
+  const { turn, sent, updates } = await agyTurn('full', { model: 'gemini-3.8-flash', effort: 'low' })
+  assert.equal(turn.error, undefined)
+  assert.equal(turn.text, 'all done')
+  assert.equal(turn.session, 's-new')
+  assert.equal(turn.model, 'gemini-3.8-flash-low')
+  assert.deepEqual(turn.denied, [])
+  assert.equal(turn.acts[0].t === 'cmd' && turn.acts[0].command, 'touch made.txt')
+  assert.ok(!updates.some((u) => (u as { delta?: string }).delta === 'not mine'), 'another session’s text stays out')
+  assert.equal(sent.find((m) => m.method === 'session/set_model').params.modelId, 'gemini-3.8-flash-low')
+  assert.equal(sent.find((m) => m.method === 'session/set_mode').params.modeId, 'default')
+  assert.equal(sent.find((m) => m.method === 'session/prompt').params.prompt[0].text, 'rules\n\nnext', 'a new session gets the room’s protocol')
+  assert.equal(sent.find((m) => m.id === 900).result.outcome.optionId, 'allow')
 })
 
-test('antigravity: a failed run says why', () => {
-  const p = antigravity()
-  p.line({ event: 'result', result: { conversation_id: 'c2', status: 'ERROR', response: '', error: 'not signed in' } })
-  assert.equal(p.turn.error, 'not signed in')
-  assert.equal(p.turn.session, 'c2')
+test('antigravity: Plan refuses what agy asks, and a session that is gone starts again', async () => {
+  const { turn, sent } = await agyTurn('plan', { session: 's-missing' })
+  assert.equal(turn.session, 's-new')
+  assert.deepEqual(turn.denied, ['run_command(touch made.txt:*)'])
+  assert.equal(sent.find((m) => m.id === 900).result.outcome.optionId, 'deny')
+  assert.equal(sent.find((m) => m.method === 'session/set_mode').params.modeId, 'plan')
+  assert.equal(sent.find((m) => m.method === 'session/prompt').params.prompt[0].text, 'rules\n\nnext')
+  const again = await agyTurn('plan', { session: 's-old', model: 'nope-1' })
+  assert.match(again.turn.error ?? '', /Unknown model ID: nope-1/, 'a model agy does not have is said plainly')
+  const resumed = await agyTurn('plan', { session: 's-old' })
+  assert.equal(resumed.turn.session, 's-old')
+  assert.equal(resumed.sent.find((m) => m.method === 'session/prompt').params.prompt[0].text, 'next', 'a resumed session is not sent the protocol again')
 })
 
 test('savings: the ledger sums per day, per agent and per room', async () => {
@@ -2257,7 +2262,6 @@ test('slash commands: found in each agent, filled with arguments, and the folder
   put(join(home, '.claude', 'skills', 'loop', 'SKILL.md'), '---\nname: loop\ndescription: Run a prompt again and again\n---\nRepeat the task on an interval.\n')
   put(join(home, '.claude', 'skills', 'hidden', 'SKILL.md'), '---\nname: hidden\nuser-invocable: false\n---\nInternal.\n')
   put(join(home, '.codex', 'prompts', 'tests.md'), 'Write tests for the code that has none.\n')
-  put(join(home, '.gemini', 'commands', 'git', 'commit.toml'), 'description = "Write a commit message"\nprompt = """Write a commit message for {{args}}."""\n')
   put(join(folder, '.claude', 'commands', 'review.md'), 'This folder reviews $ARGUMENTS its own way.\n')
   process.env.LB_COMMANDS_HOME = home
   const prevCodex = process.env.CODEX_HOME
@@ -2266,13 +2270,12 @@ test('slash commands: found in each agent, filled with arguments, and the folder
     const { commands, expand } = await import('../electron/commands')
     const list = commands(folder)
     const names = list.map((c) => `${c.agent}:${c.name}`).sort()
-    assert.deepEqual(names, ['claude:loop', 'claude:review', 'claude:ship', 'codex:tests', 'gemini:git:commit'])
+    assert.deepEqual(names, ['claude:loop', 'claude:review', 'claude:ship', 'codex:tests'])
     const review = list.find((c) => c.name === 'review')!
     assert.match(review.body, /This folder reviews/, "the folder's own command wins")
     assert.equal(expand(review, 'src/app.ts', 'codex'), '/review src/app.ts\n\nThis folder reviews src/app.ts its own way.')
     assert.equal(expand(list.find((c) => c.name === 'ship')!, 'main origin', 'claude'), '/ship main origin\n\nCommit, then push branch main to origin.')
     assert.equal(expand(list.find((c) => c.name === 'tests')!, 'in utils', 'codex'), '/tests in utils\n\nWrite tests for the code that has none.\n\nin utils', 'a command without placeholders gets the arguments after it')
-    assert.equal(expand(list.find((c) => c.name === 'git:commit')!, 'the login fix', 'gemini'), '/git:commit the login fix\n\nWrite a commit message for the login fix.')
     const loop = list.find((c) => c.name === 'loop')!
     assert.equal(expand(loop, '5m check the build', 'claude'), '/loop 5m check the build\n\nUse your loop skill for this. 5m check the build')
     assert.match(expand(loop, '5m check the build', 'grok'), /Follow the loop skill below[\s\S]*Task: 5m check the build[\s\S]*Repeat the task on an interval\./, 'other agents get the skill itself')

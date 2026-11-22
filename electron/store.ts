@@ -151,8 +151,13 @@ export class Store {
   constructor(readonly dir: string, private cipher: Cipher) {
     mkdirSync(join(dir, 'rooms'), { recursive: true })
     mkdirSync(join(dir, 'packs'), { recursive: true })
-    for (const meta of readRooms(dir)) this.rooms.set(meta.id, meta)
+    // Gemini CLI left Lunchbox for Antigravity, which takes its seat in old rooms and settings.
+    const moved = (crew: string[]) => [...new Set(crew.map((id) => (id === 'gemini' ? 'antigravity' : id)))]
+    for (const meta of readRooms(dir)) this.rooms.set(meta.id, { ...meta, crew: moved(meta.crew ?? []) })
     this.settings = { ...DEFAULTS, ...readJson<Partial<Settings>>(join(dir, 'settings.json'), {}) }
+    this.settings.defaultCrew = moved(this.settings.defaultCrew)
+    this.settings.disabled = this.settings.disabled.filter((id) => id !== 'gemini')
+    delete this.settings.models.gemini
     const state = readJson<{ calib?: Record<string, { at: number; pct: number; units: number; start: number }[]>; spent?: Record<string, Spent>; health?: Record<string, string>; arena?: Record<string, number>; ratings?: Ratings; lifetimes?: Record<string, number>; shared?: Record<string, number> }>(join(dir, 'state.json'), {})
     this.spent = state.spent ?? {}
     // Older builds stored a different shape here; only lists are kept.
