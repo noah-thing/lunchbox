@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -25,10 +26,13 @@ const get = async (url: string, headers: Record<string, string>, body?: unknown)
 }
 const span = (seconds: number) => (seconds >= 6 * 86400 ? 'Week' : seconds >= 86400 ? `${Math.round(seconds / 86400)} days` : `${Math.round(seconds / 3600)} hours`)
 
-async function claude(): Promise<PlanLimits> {
+// A login in another config folder keeps its keychain item under a name ending in a hash of
+// that folder.
+async function claude(dir?: string): Promise<PlanLimits> {
   let raw = ''
-  if (process.platform === 'darwin') raw = await sh('/usr/bin/security', ['find-generic-password', '-s', 'Claude Code-credentials', '-w'])
-  if (!raw) raw = read(join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), '.credentials.json'))
+  const service = dir ? `Claude Code-credentials-${createHash('sha256').update(dir).digest('hex').slice(0, 8)}` : 'Claude Code-credentials'
+  if (process.platform === 'darwin') raw = await sh('/usr/bin/security', ['find-generic-password', '-s', service, '-w'])
+  if (!raw) raw = read(join(dir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), '.credentials.json'))
   const auth = (() => { try { return JSON.parse(raw).claudeAiOauth } catch { return null } })()
   if (!auth?.accessToken) return { agent: 'claude', windows: [], at: Date.now(), error: 'Not signed in to a Claude plan' }
   const tier = String(auth.rateLimitTier ?? '')
@@ -50,8 +54,8 @@ async function claude(): Promise<PlanLimits> {
   }
 }
 
-async function codex(): Promise<PlanLimits> {
-  const auth = json<{ tokens?: { access_token?: string; account_id?: string } }>(join(codexHome(), 'auth.json'))
+async function codex(home = codexHome()): Promise<PlanLimits> {
+  const auth = json<{ tokens?: { access_token?: string; account_id?: string } }>(join(home, 'auth.json'))
   const token = auth?.tokens?.access_token
   if (!token) return { agent: 'codex', windows: [], at: Date.now(), error: 'Signed in with an API key, which is billed per token and has no plan window' }
   const windows = (r: { primary_window?: Raw; secondary_window?: Raw } | undefined): PlanWindow[] =>
@@ -63,14 +67,14 @@ async function codex(): Promise<PlanLimits> {
     const u = await get('https://chatgpt.com/backend-api/wham/usage', { authorization: `Bearer ${token}`, 'chatgpt-account-id': auth?.tokens?.account_id ?? '', 'user-agent': 'codex_cli_rs' })
     return { agent: 'codex', plan: u.plan_type ? String(u.plan_type).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined, windows: windows(u.rate_limit), at: Date.now(), reached: !!u.rate_limit?.limit_reached }
   } catch {
-    return fromRollouts()
+    return fromRollouts(home)
   }
 }
 
 // Codex writes its limits into every session log, so the last run is the fallback when the
 // usage endpoint cannot be reached.
-function fromRollouts(): PlanLimits {
-  const root = join(codexHome(), 'sessions')
+function fromRollouts(home = codexHome()): PlanLimits {
+  const root = join(home, 'sessions')
   const files: { path: string; at: number }[] = []
   const walk = (dir: string, depth: number) => {
     for (const name of (() => { try { return readdirSync(dir) } catch { return [] } })()) {
@@ -130,7 +134,18 @@ async function grok(): Promise<PlanLimits> {
 let envCache: Record<string, string | undefined> = {}
 env().then((e) => { envCache = e })
 
-const READERS: Record<string, () => Promise<PlanLimits>> = { claude, codex, grok }
+const READERS: Record<string, () => Promise<PlanLimits>> = { claude: () => claude(), codex: () => codex(), grok }
+
+// The plan of one stacked account, read from its own login folder.
+export function accountLimits(agent: string, home: string) {
+  return agent === 'claude' ? claude(home) : agent === 'codex' ? codex(home) : Promise.resolve(null)
+}
+
+// What the router weighs: the window closest to full, and when it resets.
+export function pressure(l: PlanLimits | null) {
+  const w = l?.windows.filter((x) => x.unit !== 'requests').sort((a, b) => b.used - a.used)[0]
+  return w ? { used: w.used, resets: w.resets, plan: l!.plan } : { plan: l?.plan }
+}
 
 const DAY = 86400e3
 const LENGTH: Record<string, number> = { '5h': 5 * HOUR, day: DAY, week: 7 * DAY, month: 30 * DAY }

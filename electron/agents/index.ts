@@ -54,6 +54,8 @@ export type Input = {
   front?: string
   // A flow's run on a schedule, with nobody at the computer.
   scheduled?: boolean
+  // The stacked account this turn runs on: its key, or the folder its login lives in.
+  seat?: { key?: string; env?: Record<string, string> }
 }
 
 export type Result = {
@@ -342,6 +344,15 @@ const CLAUDE_MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'claude-fable-5-2', '
 // Antigravity runs on the person's own Google login, or on a Gemini API key when its settings name
 // the gemini provider; the key is then passed as GEMINI_API_KEY, which agy needs as well.
 export const agySettings = () => join(homedir(), '.gemini', 'antigravity-cli', 'settings.json')
+// The stack an agent draws its accounts from: its API key's name, or its login for the command line
+// agents that keep one per folder. Antigravity is left out: Google's terms name account rotation.
+export function stackOf(id: string): string | null {
+  const d = def(id)
+  if (!d) return null
+  if (id === 'codex' || id === 'claude') return `login:${id}`
+  return d.via === 'api' && d.key ? `key:${d.key}` : null
+}
+
 export function agyKeyMode() {
   try { return JSON.parse(readFileSync(agySettings(), 'utf8')).modelProvider === 'gemini' } catch { return false }
 }
@@ -455,7 +466,7 @@ export function run(id: string, input: Input, keys: Record<string, string>, onUp
     wear(d, keys)
     const hands = input.bench ? { bench: input.bench, onStep: (s: { working?: string; acts?: Act[] }) => onUpdate(s), inbox: input.inbox, rounds: input.limits?.toolCalls, same: input.limits?.failures } : undefined
     if (PROVIDERS[provider]?.style === 'ollama') PROVIDERS[provider].unload = !!input.unload
-    const done = chat(provider, keys[d.key ?? ''] ?? '', input.model ?? '', input.system, input.prompt, ctl.signal, (delta) => onUpdate({ delta }), input.history, input.cacheKey, hands)
+    const done = chat(provider, input.seat?.key ?? keys[d.key ?? ''] ?? '', input.model ?? '', input.system, input.prompt, ctl.signal, (delta) => onUpdate({ delta }), input.history, input.cacheKey, hands)
       .then((r) => ({ text: r.text, acts: r.acts, usage: r.usage, denied: [], ms: Date.now() - t0 }))
       .catch((e: Error & { text?: string; acts?: Act[]; usage?: Usage }) => {
         const error = ctl.signal.aborted ? 'Stopped' : e.message
@@ -495,7 +506,7 @@ export function run(id: string, input: Input, keys: Record<string, string>, onUp
     let proc: ReturnType<typeof launch>
     try {
       const base = await env()
-      proc = child = launch(path, spec.args, { cwd: input.cwd, env: { ...base, ...spec.env, ...input.env, ...(input.front ? { PATH: `${input.front}${delimiter}${base.PATH}` } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] })
+      proc = child = launch(path, spec.args, { cwd: input.cwd, env: { ...base, ...spec.env, ...input.seat?.env, ...input.env, ...(input.front ? { PATH: `${input.front}${delimiter}${base.PATH}` } : {}) }, stdio: ['pipe', 'pipe', 'pipe'] })
     } catch (err) {
       return failed(`${name} could not start: ${(err as Error).message}`)
     }

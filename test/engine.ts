@@ -851,3 +851,63 @@ test('room: an agent cannot quietly run another agent\'s command line', { skip: 
   assert.ok(hand.inside, 'shown inside the turn that ran it')
   store.flush()
 })
+
+// Two Codex accounts in a stack: the main one is at its limit, so the second carries the turn in
+// the same room, and Codex itself is not marked out while an account has room.
+test('stacks: an account at its limit hands the turn to the next account, not another agent', { skip: process.platform === 'win32' }, async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'lunchbox-stack-'))
+  const bin = join(root, 'bin')
+  const agent = join(process.cwd(), 'test', 'fake-agent.mjs')
+  chmodSync(agent, 0o755)
+  mkdirSync(bin)
+  for (const name of ['claude', 'codex']) symlinkSync(agent, join(bin, name))
+  process.env.LUNCHBOX_PATH = `${bin}:${process.env.PATH}`
+  process.env.FAKE_LOG = join(root, 'calls.jsonl')
+  const work = join(root, 'work-home')
+  mkdirSync(work)
+  process.env.FAKE_CODEX_HOME = work
+  try {
+    const { Store } = await import('../electron/store')
+    const { Engine } = await import('../electron/room/engine')
+    const { Stacks } = await import('../electron/stack')
+    const plain = { seal: (t: string) => t, open: (t: string) => t }
+    const store = new Store(join(root, 'data'), plain)
+    writeFileSync(join(store.dir, 'stacks.json'), JSON.stringify({ stacks: { 'login:codex': [{ id: 'w1', label: 'Work', home: work, added: 1 }] }, names: { 'login:codex': 'Personal' } }))
+    const stacks = new Stacks(store.dir, plain, (n) => store.keys()[n] ?? '')
+    const engine = new Engine(store, { emit: () => {}, notify: () => {}, packs: () => [] })
+    engine.stacks = stacks
+    await engine.refresh()
+    const room = engine.create({ crew: ['codex', 'claude'], workspace: root })
+    engine.send(room.id, 'Build the page', 'workspace')
+    await engine.idle(room.id)
+
+    const events = store.events(room.id)
+    const wall = events.find((e) => e.kind === 'wall') as Extract<Event, { kind: 'wall' }>
+    assert.equal(wall.from, 'codex')
+    assert.equal(wall.to, 'codex', 'Codex keeps the task')
+    assert.deepEqual(wall.seats, ['Personal', 'Work'])
+    const said = events.filter((e) => e.kind === 'say') as Extract<Event, { kind: 'say' }>[]
+    assert.equal(said.at(-1)?.who, 'codex')
+    assert.match(said.at(-1)!.text, /second account/)
+    assert.equal(store.spent.codex, undefined, 'Codex is not out while an account has room')
+    const meta = store.room(room.id)!
+    assert.equal(meta.seats?.codex, 'w1', 'the session is kept with the account it lives on')
+    assert.equal(meta.sessions.codex, 'thread-work')
+    const calls = readFileSync(process.env.FAKE_LOG!, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.name === 'codex')
+    assert.deepEqual(calls.map((c) => c.home ?? null), [null, work])
+    const view = stacks.view('login:codex', 'Codex')
+    assert.ok(view.accounts.find((a) => a.id === 'main')!.cooling! > Date.now(), 'the main account rests until it resets')
+    assert.equal(view.next, 'w1')
+
+    // The next message in the room stays on Work and resumes its session there.
+    engine.send(room.id, 'Now the footer', 'workspace')
+    await engine.idle(room.id)
+    const again = readFileSync(process.env.FAKE_LOG!, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.name === 'codex')
+    assert.equal(again.at(-1).home, work)
+    assert.ok(again.at(-1).args.includes('thread-work'), 'resumes on the account the session lives on')
+    engine.stopAll()
+  } finally {
+    delete process.env.FAKE_CODEX_HOME
+  }
+})

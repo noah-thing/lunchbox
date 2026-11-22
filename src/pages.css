@@ -597,3 +597,38 @@ input[type=number].select{width:64px}
 .limitnum{display:inline-flex;align-items:center;gap:8px;font:11px var(--mono);color:var(--dim)}
 .limitnum input{width:64px;height:26px;padding:0 8px;border-radius:6px;text-align:right;font:12px var(--mono);color:var(--ink);background:var(--well);box-shadow:inset 0 0 0 1px var(--line2);transition:box-shadow 140ms var(--out)}
 .limitnum input:focus{box-shadow:inset 0 0 0 1px var(--accent,var(--ink))}
+
+/* Stacks: one list of seats per agent. The seat number, the state and the meter are machine
+   facts, so they are mono; the account's name is the person's word for it. */
+.stackrules{display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-radius:12px;box-shadow:inset 0 0 0 1px var(--line);list-style:none;margin:0;padding:0;counter-reset:rule}
+.stackrules li{display:flex;flex-direction:column;gap:4px;padding:14px 20px;border-left:1px solid var(--line);counter-increment:rule}
+.stackrules li:first-child{border:0}
+.stackrules b{font-weight:500;font-size:12.5px}
+.stackrules b::before{content:counter(rule,decimal-leading-zero);font:11px var(--mono);color:var(--faint);margin-right:8px}
+.stackrules span{font-size:11.5px;color:var(--dim);line-height:1.45}
+.stackname{display:inline-flex;align-items:center;gap:8px}
+.seat{gap:14px;padding:14px 20px}
+.seat.paused{opacity:.55}
+.seat .grow{min-width:0;gap:2px}
+.seat .grow b{display:inline-flex;align-items:center;gap:8px;cursor:text}
+.seat .grow .mono{font:11px var(--mono);color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seatno{flex:none;width:20px;font:11px var(--mono);color:var(--faint);display:inline-flex;justify-content:center}
+.seatonly{font-size:11.5px;color:var(--dim)}
+.seatuse{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}
+.seatuse small{font:10.5px var(--mono);color:var(--faint)}
+.seat .state{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seat .state .livedot{margin:0}
+.seat .state.bad{color:var(--bad)}
+.seat .state.live{color:var(--ink)}
+.seatname{height:26px;font-size:13px;font-weight:500;width:220px}
+.seatadd{gap:10px;padding:12px 20px;animation:land 320ms var(--out) both}
+.seatadd .input{height:30px}
+.seatadd .input.grow{flex:1;min-width:0}
+.seatadd .hint{flex:1;min-width:0}
+.signing .grow{gap:2px}
+.signing .grow span{font-size:12px;color:var(--dim)}
+.stackstart{display:flex;flex-wrap:wrap;gap:8px}
+.stackstart .chip{display:inline-flex;align-items:center;gap:8px}
+.stackstart .stackopen{flex-basis:100%}
+.item.danger b{color:var(--bad)}
+@media (max-width:760px){.stackrules{grid-template-columns:1fr 1fr}.stackrules li:nth-child(3){border-left:0}.stackrules li:nth-child(n+3){border-top:1px solid var(--line)}}

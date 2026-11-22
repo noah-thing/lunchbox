@@ -2395,3 +2395,80 @@ test('codex effort: with no model picked, the levels are those of the model in i
     else process.env.CODEX_HOME = was
   }
 })
+
+test('stacks: the router stays, spreads, spends what resets first and respects folders', async () => {
+  const { mkdtempSync: temp, writeFileSync } = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { Stacks, urgency } = await import('../electron/stack')
+  const dir = temp(join(tmp(), 'lb-stacks-'))
+  const plain = { seal: (t: string) => `sealed:${t}`, open: (t: string) => t.replace(/^sealed:/, '') }
+  const keys: Record<string, string> = { groq: 'gsk_main_000000000000' }
+  const stacks = new Stacks(dir, plain, (n) => keys[n] ?? '')
+  assert.equal(stacks.pick('key:groq')?.id, 'main', 'one key is just the agent’s own key')
+  const a = stacks.addKey('key:groq', 'Work', 'gsk_work_111111111111')
+  const b = stacks.addKey('key:groq', '', 'gsk_side_222222222222')
+  assert.throws(() => stacks.addKey('key:groq', 'Again', 'gsk_work_111111111111'), /already in this stack/)
+  assert.equal(stacks.seats('key:groq').find((s) => s.id === a)?.key, 'gsk_work_111111111111', 'keys are sealed on disk and opened for use')
+  assert.equal(stacks.view('key:groq', 'Groq').accounts[2].label, 'Key 3')
+
+  // Spreads: a busy seat is passed over while an idle one waits.
+  const first = stacks.pick('key:groq')!
+  stacks.begin(first)
+  const second = stacks.pick('key:groq')!
+  assert.notEqual(second.id, first.id)
+  stacks.begin(second)
+  const third = stacks.pick('key:groq')!
+  assert.ok(![first.id, second.id].includes(third.id), 'three turns at once take three keys')
+  stacks.end(first); stacks.end(second)
+
+  // Stays: the room's own account wins while it is fine.
+  assert.equal(stacks.pick('key:groq', b)?.id, b)
+
+  // Carries on: a seat at its limit rests, and the stack is out only when all are.
+  const now = Date.now()
+  assert.equal(stacks.cool(stacks.seats('key:groq')[0], now + 3600e3), true)
+  assert.notEqual(stacks.pick('key:groq', 'main')?.id, 'main', 'a resting room account is left')
+  stacks.cool(stacks.seats('key:groq')[1], now + 1800e3)
+  stacks.cool(stacks.seats('key:groq')[2], now + 7200e3)
+  assert.equal(stacks.pick('key:groq'), null)
+  assert.ok(Math.abs(stacks.back('key:groq') - (now + 1800e3)) < 5, 'the stack is back when its first account is')
+  for (const s of stacks.seats('key:groq')) stacks.clear('key:groq', s.id)
+
+  // Spends first: of two idle accounts, the one whose unused allowance runs out sooner.
+  stacks.note('key:groq', 'main', { used: 0.4, resets: now + 6 * 3600e3 })
+  stacks.note('key:groq', a, { used: 0.6, resets: now + 3600e3 })
+  stacks.note('key:groq', b, { used: 0.98, resets: now + 600e3 })
+  assert.equal(stacks.pick('key:groq')?.id, a)
+  assert.ok(urgency(0.98, now + 600e3, now) < 0 && urgency(undefined, undefined) === 0)
+
+  // Work stays on work: a folder account takes its folder's rooms alone and no others.
+  stacks.update('key:groq', a, { only: [join(dir, 'work')] })
+  assert.equal(stacks.pick('key:groq', 'main', join(dir, 'work', 'site'))?.id, a)
+  assert.notEqual(stacks.pick('key:groq', undefined, join(dir, 'home'))?.id, a)
+  assert.notEqual(stacks.pick('key:groq', undefined, join(dir, 'workshop'))?.id, a, 'a folder is matched whole, not by prefix')
+
+  // A refused key is out until checked; paused accounts take no turns.
+  assert.equal(stacks.broke(stacks.seats('key:groq').find((s) => s.id === b)!, '401'), true)
+  stacks.update('key:groq', a, { off: true })
+  assert.equal(stacks.pick('key:groq', undefined, join(dir, 'home'))?.id, 'main')
+
+  // Renaming the main account and removing keys survive a restart.
+  stacks.update('key:groq', 'main', { label: 'Personal' })
+  stacks.remove('key:groq', b)
+  const again = new Stacks(dir, plain, (n) => keys[n] ?? '')
+  assert.deepEqual(again.view('key:groq', 'Groq').accounts.map((x) => x.label), ['Personal', 'Work'])
+  writeFileSync(join(dir, 'stacks.json'), '{broken')
+  assert.equal(new Stacks(dir, plain, (n) => keys[n] ?? '').size('key:groq'), 1, 'a damaged file never stops the app')
+  assert.equal(stacks.pick(null), null)
+})
+
+test('stacks: which agents stack, and on what', async () => {
+  const { stackOf } = await import('../electron/agents/index')
+  assert.equal(stackOf('codex'), 'login:codex')
+  assert.equal(stackOf('claude'), 'login:claude')
+  assert.equal(stackOf('openai-api'), 'key:openai')
+  assert.equal(stackOf('gemini-api'), 'key:google')
+  assert.equal(stackOf('antigravity'), null, 'Google does not allow switching accounts automatically')
+  assert.equal(stackOf('grok'), null)
+  assert.equal(stackOf('ollama'), null)
+})

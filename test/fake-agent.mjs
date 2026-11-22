@@ -10,8 +10,20 @@ if (args[0] === '--version') {
   console.log(`${name} 1.0.0`)
   process.exit(0)
 }
-// Antigravity lists its models as an id, a tab and a name, and streams its own event shapes.
-if (name === 'agy') {
+// Who is signed in, as each tool reports it, so stacked accounts read as real ones.
+if (name === 'codex' && args[0] === 'login' && args[1] === 'status') {
+  console.log('Logged in using ChatGPT')
+  process.exit(0)
+}
+if (name === 'claude' && args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({ loggedIn: true, email: process.env.CLAUDE_CONFIG_DIR ? 'work@example.com' : 'me@example.com', subscriptionType: 'max' }))
+  process.exit(0)
+}
+// Antigravity runs as an ACP server; the stand-in for that lives in its own file.
+if (name === 'agy' && args[0] === 'acp') {
+  await import('./fake-agy-acp.mjs')
+  await new Promise(() => {})
+} else if (name === 'agy') {
   if (args[0] === 'models') {
     console.log('Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)')
     process.exit(0)
@@ -37,7 +49,7 @@ if (args.includes('--prompt-file')) input = readFileSync(file, 'utf8')
 else {
   try { input = readFileSync(0, 'utf8') } catch {}
 }
-if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, input }) + '\n')
+if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, input, home: process.env.CODEX_HOME }) + '\n')
 const pause = Number(process.env.FAKE_DELAY ?? 0)
 const sleep = (ms) => ms && Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 const say = (o) => { process.stdout.write(JSON.stringify(o) + '\n'); sleep(pause) }
@@ -269,6 +281,14 @@ if (shell && name !== 'codex') {
   const text = refused ? 'I could not run that.' : `Ran it, exit ${code}.`
   say({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
   say({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: `${name}-session`, total_cost_usd: 0.01, usage: { input_tokens: 100, output_tokens: 20 } })
+  process.exit(0)
+}
+
+// FAKE_CODEX_HOME: the stacked account in that folder has allowance left; every other is at its limit.
+if (name === 'codex' && process.env.FAKE_CODEX_HOME && process.env.CODEX_HOME === process.env.FAKE_CODEX_HOME) {
+  say({ type: 'thread.started', thread_id: 'thread-work' })
+  say({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Done on the second account.' } })
+  say({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } })
   process.exit(0)
 }
 

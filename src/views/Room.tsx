@@ -616,6 +616,8 @@ function Ev({ mark, grouped = false, className = '', id, still = false, who, chi
 
 function wallText(e: Extract<Event, { kind: 'wall' }>, agents: AgentInfo[]) {
   const from = agentOf(e.from, agents).short
+  // Within a stack the agent stays and only the account changes.
+  if (e.seats) return `${wallWhy(`${from} on ${e.seats[0]}`, e.reason).replace('in Agents', 'in Stacks')}. ${from} carried on with ${e.seats[1]} and the same memory.${e.until && e.until > Date.now() ? ` ${e.seats[0]} is back at ${clock(e.until)}.` : ''}`
   const why = wallWhy(from, e.reason)
   const next = e.to ? `${agentOf(e.to, agents).short} took over with the same memory.` : e.arena ? 'The others answered without it.' : 'Nobody else in the crew could take over.'
   return `${why}. ${next}${e.until && e.until > Date.now() ? ` Back at ${clock(e.until)}.` : ''}`

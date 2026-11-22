@@ -91,7 +91,7 @@ export type Event = { id: string; at: number; inside?: { turn: string; mark: num
   | { kind: 'say'; who: string; text: string; acts: Act[]; usage?: Usage; proof?: Proof[]; arena?: string; reply?: string; error?: string; ms?: number; turn?: string }
   | { kind: 'hands'; from: string; to: string; ask: string; answer: string; acts: Act[]; usage?: Usage; error?: string; ms?: number; via?: 'tool' | 'cli' }
   | { kind: 'image'; by: string; for: string; prompt: string; path: string; size?: string; usage?: Usage }
-  | { kind: 'wall'; from: string; to: string; until?: number; reason: string; arena?: string }
+  | { kind: 'wall'; from: string; to: string; until?: number; reason: string; arena?: string; seats?: [string, string] }
   | { kind: 'decide'; text: string; options: { label: string; action: DecideAction }[] }
   | { kind: 'chose'; ref: string; label: string }
   | { kind: 'run'; who: string; command: string; cwd: string; verdict: Verdict; code: number | null; ms: number; out: string; how: string }
@@ -123,6 +123,8 @@ export type RoomMeta = {
   sparks?: string[]
   lately?: string[]
   sessions: Record<string, string>
+  // The account of a stacked agent each session lives on; a session only resumes there.
+  seats?: Record<string, string>
   // Each agent's session totals as of its last turn, so the next turn can be counted on its own.
   meters?: Record<string, Meter & { session: string }>
   // A mark of the protocol each agent's session was last sent.
@@ -389,3 +391,27 @@ export type WorkshopState = {
 // A slash command the person set up in one of their agents. kind prompt is a template of text,
 // skill a Claude Code skill. The body stays in the main process; the box gets the rest.
 export type AgentCommand = { name: string; agent: string; from: string; description: string; body: string; kind: 'prompt' | 'skill' }
+
+// One account in a stack: a key for an API, or a signed in login for a command line agent. The
+// first one in every stack is the account Lunchbox already had, and has the id main.
+export type Account = {
+  id: string
+  label: string
+  kind: 'key' | 'login'
+  // Only rooms in these folders use it, and it is the only account they use.
+  only?: string[]
+  off?: boolean
+  masked?: string
+  signedIn?: boolean
+  // Out until this time, after a limit; or out for good until fixed, with what went wrong.
+  cooling?: number
+  broken?: string
+  busy: number
+  turns: number
+  // The plan window closest to full, when the provider reports one.
+  used?: number
+  resets?: number
+  plan?: string
+}
+// next is the account a new room would sit on now.
+export type Stack = { id: string; name: string; agent?: string; kind: 'key' | 'login'; accounts: Account[]; next?: string; signing?: { id: string; url?: string; code?: boolean; error?: string } }

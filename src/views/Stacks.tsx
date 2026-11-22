@@ -1,0 +1,245 @@
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import type { Account, Stack } from '../../shared/types'
+import { Loader, Mark, Meter } from '../ui/bits'
+import { Menu } from '../ui/Access'
+import { IconMore, IconPlus } from '../ui/icons'
+import { agentOf, clock, desk, reason, useApp } from '../lib/desk'
+import type { View } from '../App'
+
+// Several accounts behind one agent. Each stack is a list of seats; the router in electron/stack.ts
+// decides which seat a turn takes, and this page shows that decision as it stands.
+
+const WHAT: Record<string, { add: string; person: string; hint?: string }> = {
+  'login:codex': { add: 'Add a ChatGPT account', person: 'ChatGPT account' },
+  'login:claude': { add: 'Add a Claude account', person: 'Claude account' },
+}
+
+export function Stacks({ go, say }: { go: (v: View) => void; say: (t: string) => void }) {
+  const [list, setList] = useState<Stack[] | null>(null)
+  const [adding, setAdding] = useState<string | null>(null)
+  useEffect(() => {
+    desk.call('stacks').then(setList, () => setList([]))
+    return desk.on('stacks', setList)
+  }, [])
+  if (!list) return <div className="page"><div className="pagebody wide"><Loader size={12} /></div></div>
+
+  const live = list.filter((s) => s.accounts.length)
+  const empty = list.filter((s) => !s.accounts.length)
+  const seats = live.reduce((n, s) => n + s.accounts.length, 0)
+  const stacked = live.filter((s) => s.accounts.length > 1).length
+  const busy = live.reduce((n, s) => n + s.accounts.reduce((m, a) => m + a.busy, 0), 0)
+  const resting = live.flatMap((s) => s.accounts.filter((a) => a.cooling))
+  const back = resting.length ? Math.min(...resting.map((a) => a.cooling!)) : 0
+
+  return (
+    <div className="page">
+      <div className="pagebody wide">
+        <header className="pagehead rise">
+          <h1>Stacks</h1>
+          <p>More than one account behind an agent, used as one. Rooms stay on the account their session lives on, work running at the same time spreads across accounts, and when one runs out the next carries on with the same memory.</p>
+        </header>
+
+        <div className="stats rise" style={{ '--i': 1 } as CSSProperties}>
+          <Stat label="Accounts" value={String(seats)} line={`${live.length} agent${live.length === 1 ? '' : 's'}`} />
+          <Stat label="Stacked" value={String(stacked)} line={stacked ? 'agents with more than one account' : 'none yet, add a second account'} />
+          <Stat label="Working now" value={String(busy)} line={busy ? 'turns on stacked accounts' : 'nothing running'} />
+          <Stat label="Resting" value={String(resting.length)} line={back ? `first back at ${clock(back)}` : 'every account is ready'} />
+        </div>
+
+        <ol className="stackrules rise" style={{ '--i': 2 } as CSSProperties}>
+          <li><b>Stays</b><span>A room keeps to the account its session and cache are on.</span></li>
+          <li><b>Spreads</b><span>Turns at the same time go to the idlest account.</span></li>
+          <li><b>Spends first</b><span>Allowance that resets soonest is used before it is lost.</span></li>
+          <li><b>Carries on</b><span>At a limit, the next account takes over with the same memory.</span></li>
+        </ol>
+
+        {live.map((s, i) => (
+          <StackCard key={s.id} stack={s} i={i + 3} adding={adding === s.id} setAdding={(on) => setAdding(on ? s.id : null)} say={say} />
+        ))}
+
+        {empty.length > 0 && (
+          <section className="group rise" style={{ '--i': live.length + 3 } as CSSProperties}>
+            <h2>Start a stack<span className="quiet">API keys you have not added yet</span></h2>
+            <div className="stackstart">
+              {empty.map((s) => <EmptyStack key={s.id} stack={s} open={adding === s.id} setOpen={(on) => setAdding(on ? s.id : null)} say={say} />)}
+            </div>
+          </section>
+        )}
+        <p className="hint rise" style={{ '--i': live.length + 4 } as CSSProperties}>
+          Antigravity is not stacked: Google does not allow switching between accounts automatically. Other agents are set up in <button className="linkbtn" onClick={() => go({ name: 'agents' })}>Agents</button>.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+function Stat({ label, value, line }: { label: string; value: string; line: string }) {
+  return <div className="stat"><small>{label}</small><b>{value}</b><span>{line}</span></div>
+}
+
+function StackCard({ stack, i, adding, setAdding, say }: { stack: Stack; i: number; adding: boolean; setAdding: (on: boolean) => void; say: (t: string) => void }) {
+  const agents = useApp((s) => s.agents)
+  const what = WHAT[stack.id]
+  const next = stack.accounts.find((a) => a.id === stack.next)
+  const signing = stack.signing
+  return (
+    <section className="group rise" style={{ '--i': i } as CSSProperties}>
+      <h2>
+        <span className="stackname"><Mark seed={agentOf(stack.agent ?? '', agents).mark} size={14} />{stack.name}</span>
+        <span className="quiet">{stack.accounts.length} account{stack.accounts.length === 1 ? '' : 's'}{next ? ` · a new room sits on ${next.label}` : stack.accounts.length === 1 ? ' · add one more to stack' : ''}</span>
+        {!adding && !signing && <button className="btn small quiet" onClick={() => setAdding(true)}><IconPlus />{what?.add ?? 'Add a key'}</button>}
+      </h2>
+      <div className="settings">
+        {stack.accounts.map((a, n) => <AccountRow key={a.id} stack={stack} a={a} n={n} say={say} />)}
+        {signing ? <Signing stack={stack} say={say} /> : adding && (stack.kind === 'key' ? <AddKey stack={stack} done={() => setAdding(false)} say={say} /> : <AddLogin stack={stack} done={() => setAdding(false)} say={say} />)}
+      </div>
+    </section>
+  )
+}
+
+function EmptyStack({ stack, open, setOpen, say }: { stack: Stack; open: boolean; setOpen: (on: boolean) => void; say: (t: string) => void }) {
+  const agents = useApp((s) => s.agents)
+  if (!open) return <button className="chip" onClick={() => setOpen(true)}><Mark seed={agentOf(stack.agent ?? '', agents).mark} size={12} />{stack.name}</button>
+  return (
+    <div className="settings stackopen">
+      <div className="setting"><span className="grow"><b>{stack.name}</b><span>The first key becomes this agent's own key. Add more to stack them.</span></span></div>
+      <AddKey stack={stack} done={() => setOpen(false)} say={say} />
+    </div>
+  )
+}
+
+const where = (path: string) => path.split(/[\\/]/).filter(Boolean).slice(-2).join('/')
+
+function AccountRow({ stack, a, n, say }: { stack: Stack; a: Account; n: number; say: (t: string) => void }) {
+  const [naming, setNaming] = useState(false)
+  const call = async (channel: string, ...args: unknown[]) => {
+    try { await desk.call(channel, stack.id, a.id, ...args) } catch (e) { say(reason(e)) }
+  }
+  const state = a.off ? { text: 'Paused', tone: 'off' }
+    : a.broken ? { text: a.broken, tone: 'bad' }
+    : a.kind === 'login' && a.signedIn === false ? { text: 'Not signed in', tone: 'bad' }
+    : a.cooling ? { text: `Back at ${clock(a.cooling)}`, tone: 'off' }
+    : a.busy ? { text: a.busy > 1 ? `${a.busy} turns` : 'Working', tone: 'live' }
+    : stack.next === a.id ? { text: 'Next', tone: '' }
+    : { text: 'Ready', tone: 'off' }
+  const sub = [a.plan, a.masked].filter(Boolean).join(' · ')
+  return (
+    <div className={`setting seat${a.off ? ' paused' : ''}`}>
+      <span className="seatno">{String(n + 1).padStart(2, '0')}</span>
+      <span className="grow">
+        {naming
+          ? <Rename value={a.label} done={(label) => { setNaming(false); if (label && label !== a.label) call('stack:update', { label }) }} />
+          : <b onDoubleClick={() => setNaming(true)} title="Double click to rename">{a.label}{a.id === 'main' && <em className="maintag">Own</em>}</b>}
+        <span className="mono">{sub || (a.kind === 'login' ? 'Checking who is signed in' : '')}</span>
+        {!!a.only?.length && <span className="seatonly">Only in {a.only.map(where).join(', ')}</span>}
+      </span>
+      {a.used !== undefined && (
+        <span className="seatuse" title={a.resets ? `Resets at ${clock(a.resets)}` : undefined}>
+          <Meter value={Math.max(0, 1 - a.used)} cells={14} tone={a.used > 0.9 ? 'bad' : undefined} />
+          <small>{Math.round((1 - a.used) * 100)}% left{a.resets ? ` · ${clock(a.resets)}` : ''}</small>
+        </span>
+      )}
+      <span className={`state ${state.tone}`} title={state.text}>{state.tone === 'live' && <i className="livedot" />}{state.text}</span>
+      <Menu bare label={`${a.label} actions`} button={<IconMore />} className="right">
+        {(close) => (
+          <>
+            <button className="item" onClick={() => { close(); setNaming(true) }}><span className="grow"><b>Rename</b></span></button>
+            {a.id !== 'main' && (
+              <button className="item" onClick={async () => { close(); const p = await desk.call('pick'); if (p) call('stack:update', { only: [...new Set([...(a.only ?? []), p])] }) }}>
+                <span className="grow"><b>Only in a folder…</b><span>Rooms there use this account and no other</span></span>
+              </button>
+            )}
+            {!!a.only?.length && <button className="item" onClick={() => { close(); call('stack:update', { only: [] }) }}><span className="grow"><b>Use it everywhere</b></span></button>}
+            {a.id !== 'main' && <button className="item" onClick={() => { close(); call('stack:update', { off: !a.off }) }}><span className="grow"><b>{a.off ? 'Resume' : 'Pause'}</b><span>{a.off ? 'Back in the rotation' : 'Keep it, but take no turns'}</span></span></button>}
+            {(a.broken || a.cooling || a.kind === 'login') && <button className="item" onClick={() => { close(); call('stack:check') }}><span className="grow"><b>Check again</b></span></button>}
+            {a.kind === 'login' && a.id !== 'main' && a.signedIn === false && <button className="item" onClick={() => { close(); call('stack:sign-in') }}><span className="grow"><b>Sign in again</b></span></button>}
+            {!(a.kind === 'login' && a.id === 'main') && (
+              <button className="item danger" onClick={() => { close(); call('stack:remove') }}>
+                <span className="grow"><b>Remove</b><span>{a.kind === 'login' ? 'Signs this account out of Lunchbox' : a.id === 'main' ? 'The next key becomes the agent’s own' : 'The key is deleted from this computer'}</span></span>
+              </button>
+            )}
+          </>
+        )}
+      </Menu>
+    </div>
+  )
+}
+
+function Rename({ value, done }: { value: string; done: (v: string) => void }) {
+  const [v, setV] = useState(value)
+  const box = useRef<HTMLInputElement>(null)
+  useEffect(() => { box.current?.select() }, [])
+  return <input ref={box} className="input seatname" value={v} autoFocus onChange={(e) => setV(e.target.value)} onBlur={() => done(v.trim())}
+    onKeyDown={(e) => { if (e.key === 'Enter') done(v.trim()); if (e.key === 'Escape') done(value) }} />
+}
+
+function AddKey({ stack, done, say }: { stack: Stack; done: () => void; say: (t: string) => void }) {
+  const [label, setLabel] = useState('')
+  const [key, setKey] = useState('')
+  const [busy, setBusy] = useState(false)
+  const first = !stack.accounts.length
+  const add = async () => {
+    if (!key.trim() || busy) return
+    setBusy(true)
+    try {
+      await desk.call('stack:add-key', stack.id, label, key)
+      say(first ? `${stack.name} is set up` : `${label.trim() || 'The key'} joined the stack`)
+      done()
+    } catch (e) { say(reason(e)) } finally { setBusy(false) }
+  }
+  return (
+    <div className="setting seatadd">
+      <span className="seatno">{String(stack.accounts.length + 1).padStart(2, '0')}</span>
+      <input className="input" placeholder={first ? 'Name, like Personal' : 'Name, like Work'} value={label} onChange={(e) => setLabel(e.target.value)} />
+      <input className="input mono grow" type="password" placeholder="Paste the API key" value={key} autoFocus onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') add(); if (e.key === 'Escape') done() }} />
+      <button className="btn small" disabled={!key.trim() || busy} onClick={add}>{busy ? <><Loader size={10} />Checking</> : 'Add'}</button>
+      <button className="btn small quiet" onClick={done}>Cancel</button>
+    </div>
+  )
+}
+
+function AddLogin({ stack, done, say }: { stack: Stack; done: () => void; say: (t: string) => void }) {
+  const [label, setLabel] = useState('')
+  const [busy, setBusy] = useState(false)
+  const start = async () => {
+    setBusy(true)
+    try { await desk.call('stack:add-login', stack.agent, label); done() } catch (e) { say(reason(e)) } finally { setBusy(false) }
+  }
+  return (
+    <div className="setting seatadd">
+      <span className="seatno">{String(stack.accounts.length + 1).padStart(2, '0')}</span>
+      <input className="input grow" placeholder="Name, like Work" value={label} autoFocus onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') start(); if (e.key === 'Escape') done() }} />
+      <span className="hint">Your browser opens to sign in to another {WHAT[stack.id]?.person ?? 'account'}.</span>
+      <button className="btn small" disabled={busy} onClick={start}>{busy ? <Loader size={10} /> : 'Sign in'}</button>
+      <button className="btn small quiet" onClick={done}>Cancel</button>
+    </div>
+  )
+}
+
+// A sign in runs in the tool itself; this row follows it until it is done or gives up.
+function Signing({ stack, say }: { stack: Stack; say: (t: string) => void }) {
+  const g = stack.signing!
+  const [code, setCode] = useState('')
+  const a = stack.accounts.find((x) => x.id === g.id)
+  const send = async () => {
+    try { await desk.call('stack:code', stack.id, code); setCode('') } catch (e) { say(reason(e)) }
+  }
+  return (
+    <div className="setting seatadd signing">
+      <span className="seatno">{g.error ? '!' : <Loader size={10} />}</span>
+      <span className="grow">
+        <b>{g.error ? `${a?.label ?? 'The account'} is not signed in` : `Signing in ${a?.label ?? ''}`.trim()}</b>
+        <span>{g.error ?? 'Finish in the browser window that opened. This row updates by itself.'}</span>
+      </span>
+      {g.code && !g.error && (
+        <>
+          <input className="input mono" placeholder="Paste the code" value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') send() }} />
+          <button className="btn small" disabled={!code.trim()} onClick={send}>Send</button>
+        </>
+      )}
+      {g.url && !g.error && <a className="btn small quiet" href={g.url} target="_blank" rel="noreferrer">Open the page</a>}
+      {g.error && <button className="btn small" onClick={() => desk.call('stack:sign-in', stack.id, g.id).catch((e) => say(reason(e)))}>Try again</button>}
+      <button className="btn small quiet" onClick={() => desk.call('stack:cancel', stack.id)}>{g.error ? 'Close' : 'Cancel'}</button>
+    </div>
+  )
+}
