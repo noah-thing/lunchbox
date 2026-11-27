@@ -359,7 +359,7 @@ export class Store {
       const d = new Date(day.getFullYear(), day.getMonth(), day.getDate() - (DAYS - 1 - i))
       return { day: localDay(d), start: d.getTime(), cost: 0, tokens: 0, input: 0, cached: 0, saved: 0, gross: 0, kept: 0, cut: 0, held: 0, spared: 0, trimmed: 0, warmed: 0, pings: 0 }
     })
-    const out: Ledger = { today: {}, week: {}, arena: { ...this.arena }, ratings: this.ratings, days: [], rooms: {} }
+    const out: Ledger = { today: {}, week: {}, arena: { ...this.arena }, ratings: this.ratings, days: [], rooms: {}, ever: {}, everRooms: {}, since: this.ledger[0]?.at }
     for (const raw of this.ledger) {
       // Rows from before Lunchbox priced a saving get one from what the agent reported.
       const priced = raw.usage.gross === undefined ? { ...raw, usage: { ...raw.usage, gross: (raw.agent === 'codex' ? codexSaving('', raw.usage.cached) : costSaving(raw.agent, raw.usage)) ?? undefined } } : raw
@@ -367,6 +367,8 @@ export class Store {
       // only known where the agent reported both. A saving worked back from a cost has no net.
       const u = priced.usage
       const row = u.gross !== undefined && u.saved !== undefined && u.gross > u.saved ? { ...priced, usage: { ...u, premium: u.gross - u.saved } } : priced
+      addUsage((out.ever[row.agent] ??= zero()), row.usage)
+      addUsage((out.everRooms[row.room] ??= zero()), row.usage)
       if (row.at >= week) {
         addUsage((out.week[row.agent] ??= zero()), row.usage)
         addUsage((out.rooms[row.room] ??= zero()), row.usage)

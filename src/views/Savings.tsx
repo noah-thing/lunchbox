@@ -32,9 +32,17 @@ export function Savings({ go }: { go: (v: View) => void }) {
   const ledger = useApp((s) => s.ledger)
   const agents = useApp((s) => s.agents)
   const rooms = useApp((s) => s.rooms)
-  const week = total(ledger?.week)
+  const [range, setRange] = useState<'week' | 'all'>(() => (localStorage.getItem('lb.savings.range') === 'week' ? 'week' : 'all'))
+  const pick = (r: 'week' | 'all') => { setRange(r); localStorage.setItem('lb.savings.range', r) }
+  const all = range === 'all'
+  const byAgent = all ? ledger?.ever : ledger?.week
+  const byRoom = all ? ledger?.everRooms : ledger?.rooms
+  // Named week throughout, though on All time it is everything the ledger holds.
+  const week = total(byAgent)
   const days = ledger?.days ?? []
-  const last7 = days.slice(-7)
+  const last7 = all ? days : days.slice(-7)
+  const span = all ? (ledger?.since ? `Since ${new Date(ledger.since).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : 'All time') : 'Last 7 days'
+  const when = all ? 'so far' : 'this week'
   const [card, setCard] = useState<string | null>(null)
   // What storing the cache cost on top of the input price, where the agent reported it.
   const stored = week.premium ?? 0
@@ -42,11 +50,11 @@ export function Savings({ go }: { go: (v: View) => void }) {
   // Prompt caching is the agents' own and happens without Lunchbox; this is what Lunchbox added.
   const mine = own(week)
 
-  const crew = Object.entries(ledger?.week ?? {})
+  const crew = Object.entries(byAgent ?? {})
     .map(([id, u]) => ({ a: agents.find((x) => x.id === id), id, u }))
     .filter((x) => read(x.u) > 0)
     .sort((x, y) => savedIn(y.u) - savedIn(x.u) || reused(y.u) - reused(x.u))
-  const top = Object.entries(ledger?.rooms ?? {})
+  const top = Object.entries(byRoom ?? {})
     .map(([id, u]) => ({ room: rooms.find((r) => r.id === id), id, u }))
     .filter((x) => x.room && read(x.u) > 0)
     .sort((x, y) => savedIn(y.u) - savedIn(x.u) || reused(y.u) - reused(x.u))
@@ -61,7 +69,10 @@ export function Savings({ go }: { go: (v: View) => void }) {
             <p>What your rooms did not pay full price for. Dollars are API list prices: on a subscription nothing is billed per token, so there a saving means your plan lasts longer.</p>
           </div>
           <div className="sv-actions">
-          <span className="sv-range">Last 7 days</span>
+          <div className="seg small sv-range">
+            <button className={all ? '' : 'on'} onClick={() => pick('week')}>Last 7 days</button>
+            <button className={all ? 'on' : ''} onClick={() => pick('all')}>All time</button>
+          </div>
           {(both > 0 || reused(week) > 0) && <button className="btn small quiet" onClick={async () => {
             const money = both > 0
             setCard(await drawSavingsCard({
@@ -73,18 +84,18 @@ export function Savings({ go }: { go: (v: View) => void }) {
                 { value: String(crew.length), label: crew.length === 1 ? 'agent' : 'agents in the crew' },
               ],
               series: last7.map((d) => (money ? Math.max(0, savedIn(d)) : reused(d))),
-              range: 'Last 7 days',
+              range: span,
             }))
           }}>Share</button>}
           </div>
         </header>
-        {card && <ShareCard image={card} close={() => setCard(null)} />}
+        {card && <ShareCard image={card} when={when} close={() => setCard(null)} />}
 
         <div className="sv-kpis rise" style={{ '--i': 1 } as CSSProperties}>
           <Kpi label="Saved" value={both !== 0 ? cash(both) : reused(week) > 0 ? `${tokens(reused(week))} tokens` : '$0.00'}
             series={last7.map((d) => Math.max(0, savedIn(d)))}
             note={both === 0 && reused(week) > 0 ? 'Counted in tokens for agents with no price' : mine !== 0 ? `${cash(mine)} of it by Lunchbox itself` : undefined}
-            info={`Everything saved in your rooms this week at API list prices, one figure. Cached reads are what your agents' prompt caching saved, before the ${cash(stored)} that storing the cache cost. The rest, ${cash(mine)}, is what Lunchbox did on top: context it did not send twice, command output it shortened, and how long it kept caches alive, with the cost of keeping rooms warm taken off. A subscription pays nothing per token, so on one this is how much further your plan went, not money back.`} />
+            info={`Everything saved in your rooms ${when} at API list prices, one figure. Cached reads are what your agents' prompt caching saved, before the ${cash(stored)} that storing the cache cost. The rest, ${cash(mine)}, is what Lunchbox did on top: context it did not send twice, command output it shortened, and how long it kept caches alive, with the cost of keeping rooms warm taken off. A subscription pays nothing per token, so on one this is how much further your plan went, not money back.`} />
           <Kpi label="Tokens never sent" value={tokens(unsent(week))} series={last7.map(unsent)}
             info="Tokens Lunchbox kept out of your agents' requests: shared memory and conversation an agent did not need sending again, and long command output shortened to what matters." />
           <Kpi label="Read from cache" value={tokens(week.cached)} series={last7.map((d) => d.cached)}
@@ -98,7 +109,7 @@ export function Savings({ go }: { go: (v: View) => void }) {
           <Chart days={days} />
         </Card>
 
-        <Card title="By agent" info="Last 7 days. Under each agent is where its saving came from. The savings rate is the share of what it would have read that was never sent or was read from cache." className="rise sv-split" style={{ '--i': 3 } as CSSProperties}>
+        <Card title="By agent" info={`${span}. Under each agent is where its saving came from. The savings rate is the share of what it would have read that was never sent or was read from cache.`} className="rise sv-split" style={{ '--i': 3 } as CSSProperties}>
           {crew.length ? (
             <Table head={['Agent', 'Never sent', 'From cache', 'Savings rate', 'Saved']}>
               {crew.map(({ a, id, u }) => (
@@ -145,7 +156,7 @@ export function Savings({ go }: { go: (v: View) => void }) {
             <dt>Each turn once</dt>
             <dd>Claude Code and Codex report running totals when a session is resumed. Lunchbox takes away what was already counted, so a long room is never counted twice.</dd>
             <dt>Reads and writes</dt>
-            <dd>A cached read is billed at a fraction of a fresh one. Storing the cache costs more than a fresh read: 1.25 times the input price for an entry kept five minutes, twice for one kept an hour.{gross(week) > 0 && ` This week cached reads saved ${cash(gross(week))}, storing cost ${cash(stored)}, and ${cash(Math.max(0, gross(week) - stored))} is left.`}</dd>
+            <dd>A cached read is billed at a fraction of a fresh one. Storing the cache costs more than a fresh read: 1.25 times the input price for an entry kept five minutes, twice for one kept an hour.{gross(week) > 0 && ` ${when === 'so far' ? 'So far' : 'This week'} cached reads saved ${cash(gross(week))}, storing cost ${cash(stored)}, and ${cash(Math.max(0, gross(week) - stored))} is left.`}</dd>
             <dt>Five minutes or an hour</dt>
             <dd>Each use starts the time again. A message sent while the cache is warm pays only for what is new; after it cools, the next one reads the whole room at full price. The room panel shows the time each agent reported.</dd>
             <dt>Claude</dt>
@@ -289,7 +300,7 @@ function nice(n: number) {
 
 // The card, shown before it goes anywhere. Copy and save keep the image; Post on X copies it first,
 // so it is one paste away in the composer X opens.
-function ShareCard({ image, close }: { image: string; close: () => void }) {
+function ShareCard({ image, when, close }: { image: string; when: string; close: () => void }) {
   useModal()
   const [said, setSaid] = useState('')
   useEffect(() => {
@@ -300,12 +311,12 @@ function ShareCard({ image, close }: { image: string; close: () => void }) {
   const copy = async () => { try { await desk.call('image:copy', image); setSaid('Copied') } catch { setSaid('Could not copy. Save it instead') } }
   const post = async () => {
     try { await desk.call('image:copy', image); setSaid('Copied. Paste it into your post') } catch { setSaid('Save the image, then attach it to your post') }
-    window.open(`https://x.com/intent/post?text=${encodeURIComponent('My AI agents saved this much this week, working together in one app.\n\nhttps://mylunchbox.dev')}`, '_blank')
+    window.open(`https://x.com/intent/post?text=${encodeURIComponent(`My AI agents saved this much ${when}, working together in one app.\n\nhttps://mylunchbox.dev`)}`, '_blank')
   }
   return (
     <div className="scrim center" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <div className="ncard sharecard" role="dialog" aria-label="Share your savings">
-        <img src={image} alt="Your Lunchbox savings for the last 7 days" width={1200} height={675} />
+        <img src={image} alt={`Your Lunchbox savings ${when}`} width={1200} height={675} />
         <div className="nbody">
           <div className="row">
             <button className="iconbtn" onClick={close} aria-label="Close"><IconClose /></button>

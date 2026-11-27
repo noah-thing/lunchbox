@@ -321,7 +321,7 @@ export type Flow = {
 
 export type FlowState = { flow: string; room: string; step: number; of: number }
 
-export type Ledger = { today: Record<string, Usage>; week: Record<string, Usage>; arena: Record<string, number>; ratings: Ratings; days: Day[]; rooms: Record<string, Usage> }
+export type Ledger = { today: Record<string, Usage>; week: Record<string, Usage>; arena: Record<string, number>; ratings: Ratings; days: Day[]; rooms: Record<string, Usage>; ever: Record<string, Usage>; everRooms: Record<string, Usage>; since?: number }
 export type Day = { day: string; cost: number; tokens: number; input: number; cached: number; saved: number; gross: number; kept: number; cut?: number; held?: number; spared?: number; trimmed?: number; warmed?: number; pings?: number }
 
 export type Hit = { room: string; roomName: string; event?: string; text: string }
