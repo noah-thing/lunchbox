@@ -63,10 +63,10 @@ export function Savings({ go }: { go: (v: View) => void }) {
           <div className="sv-actions">
           <span className="sv-range">Last 7 days</span>
           {(both > 0 || reused(week) > 0) && <button className="btn small quiet" onClick={async () => {
-            const money = mine > 0
+            const money = both > 0
             setCard(await drawSavingsCard({
-              headline: money ? cash(mine) : tokens(reused(week)),
-              line: money ? 'saved by Lunchbox, at API list prices' : 'tokens never sent or read from cache',
+              headline: money ? cash(both) : tokens(reused(week)),
+              line: money ? 'saved in Lunchbox, at API list prices' : 'tokens never sent or read from cache',
               stats: [
                 { value: tokens(reused(week)), label: 'tokens not paid in full' },
                 { value: pct(ratio(week)), label: 'of every read' },
@@ -81,10 +81,10 @@ export function Savings({ go }: { go: (v: View) => void }) {
         {card && <ShareCard image={card} close={() => setCard(null)} />}
 
         <div className="sv-kpis rise" style={{ '--i': 1 } as CSSProperties}>
-          <Kpi label="Saved by Lunchbox" value={priced(week) ? cash(mine) : unsent(week) > 0 ? `${tokens(unsent(week))} tokens` : '$0.00'}
-            series={last7.map((d) => Math.max(0, own(d)))}
-            note={!priced(week) && unsent(week) > 0 ? 'Counted in tokens for agents with no price' : both > mine ? `${cash(both)} with your agents' own caching` : undefined}
-            info={`What Lunchbox itself saved this week at API list prices: context it did not send twice, command output it shortened, and how long it kept caches alive, with the cost of keeping rooms warm taken off. Your agents' own prompt caching saved ${cash(both - mine)} more on cached reads, and storing that cache cost ${cash(stored)}; they cache with or without Lunchbox, so it is not counted here. A subscription pays nothing per token, so on one this is how much further your plan went, not money back.`} />
+          <Kpi label="Saved" value={both !== 0 ? cash(both) : reused(week) > 0 ? `${tokens(reused(week))} tokens` : '$0.00'}
+            series={last7.map((d) => Math.max(0, savedIn(d)))}
+            note={both === 0 && reused(week) > 0 ? 'Counted in tokens for agents with no price' : mine !== 0 ? `${cash(mine)} of it by Lunchbox itself` : undefined}
+            info={`Everything saved in your rooms this week at API list prices, one figure. Cached reads are what your agents' prompt caching saved, before the ${cash(stored)} that storing the cache cost. The rest, ${cash(mine)}, is what Lunchbox did on top: context it did not send twice, command output it shortened, and how long it kept caches alive, with the cost of keeping rooms warm taken off. A subscription pays nothing per token, so on one this is how much further your plan went, not money back.`} />
           <Kpi label="Tokens never sent" value={tokens(unsent(week))} series={last7.map(unsent)}
             info="Tokens Lunchbox kept out of your agents' requests: shared memory and conversation an agent did not need sending again, and long command output shortened to what matters." />
           <Kpi label="Read from cache" value={tokens(week.cached)} series={last7.map((d) => d.cached)}
