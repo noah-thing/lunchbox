@@ -88,10 +88,10 @@ export type DecideAction =
 // the point it was asked for: mark is how much of that turn's text came before.
 export type Event = { id: string; at: number; inside?: { turn: string; mark: number } } & (
   | { kind: 'you'; text: string; to?: string[]; arena?: boolean; cat?: Category; lead?: string; files?: string[]; from?: 'flow' | 'phone' }
-  | { kind: 'say'; who: string; text: string; acts: Act[]; usage?: Usage; proof?: Proof[]; arena?: string; reply?: string; error?: string; ms?: number; turn?: string }
+  | { kind: 'say'; who: string; text: string; acts: Act[]; usage?: Usage; proof?: Proof[]; arena?: string; reply?: string; error?: string; ms?: number; turn?: string; seat?: string }
   | { kind: 'hands'; from: string; to: string; ask: string; answer: string; acts: Act[]; usage?: Usage; error?: string; ms?: number; via?: 'tool' | 'cli' }
   | { kind: 'image'; by: string; for: string; prompt: string; path: string; size?: string; usage?: Usage }
-  | { kind: 'wall'; from: string; to: string; until?: number; reason: string; arena?: string }
+  | { kind: 'wall'; from: string; to: string; until?: number; reason: string; arena?: string; seats?: [string, string] }
   | { kind: 'decide'; text: string; options: { label: string; action: DecideAction }[] }
   | { kind: 'chose'; ref: string; label: string }
   | { kind: 'run'; who: string; command: string; cwd: string; verdict: Verdict; code: number | null; ms: number; out: string; how: string }
@@ -123,6 +123,8 @@ export type RoomMeta = {
   sparks?: string[]
   lately?: string[]
   sessions: Record<string, string>
+  // The account of a stacked agent each session lives on; a session only resumes there.
+  seats?: Record<string, string>
   // Each agent's session totals as of its last turn, so the next turn can be counted on its own.
   meters?: Record<string, Meter & { session: string }>
   // A mark of the protocol each agent's session was last sent.
@@ -319,7 +321,7 @@ export type Flow = {
 
 export type FlowState = { flow: string; room: string; step: number; of: number }
 
-export type Ledger = { today: Record<string, Usage>; week: Record<string, Usage>; arena: Record<string, number>; ratings: Ratings; days: Day[]; rooms: Record<string, Usage> }
+export type Ledger = { today: Record<string, Usage>; week: Record<string, Usage>; arena: Record<string, number>; ratings: Ratings; days: Day[]; rooms: Record<string, Usage>; ever: Record<string, Usage>; everRooms: Record<string, Usage>; since?: number }
 export type Day = { day: string; cost: number; tokens: number; input: number; cached: number; saved: number; gross: number; kept: number; cut?: number; held?: number; spared?: number; trimmed?: number; warmed?: number; pings?: number }
 
 export type Hit = { room: string; roomName: string; event?: string; text: string }
@@ -384,8 +386,46 @@ export type WorkshopState = {
   conflict?: boolean
   waiting?: string
   launched?: { room: string; at: number }
+  // From the last update: changes the release already made, and changes to compare with it.
+  retired?: string[]
+  review?: string[]
 }
 
 // A slash command the person set up in one of their agents. kind prompt is a template of text,
 // skill a Claude Code skill. The body stays in the main process; the box gets the rest.
 export type AgentCommand = { name: string; agent: string; from: string; description: string; body: string; kind: 'prompt' | 'skill' }
+
+// One account in a stack: a key for an API, or a signed in login for a command line agent. The
+// first one in every stack is the account Lunchbox already had, and has the id main.
+export type Account = {
+  id: string
+  label: string
+  kind: 'key' | 'login' | 'env'
+  // Only rooms in these folders use it, and it is the only account they use.
+  only?: string[]
+  off?: boolean
+  masked?: string
+  signedIn?: boolean
+  // Out until this time, after a limit; or out for good until fixed, with what went wrong.
+  cooling?: number
+  broken?: string
+  busy: number
+  turns: number
+  // The plan window closest to full, when the provider reports one.
+  used?: number
+  resets?: number
+  plan?: string
+  // Who it is, and for a key the organization it bills to when the provider says.
+  who?: string
+  org?: string
+  // Set when this key bills to the same organization as another one in the stack.
+  shares?: string
+}
+// next is the account a new room would sit on now.
+export type StackMode = 'auto' | 'order' | 'even'
+// Several agents can share one key, as Antigravity and the Gemini API do; agents names them all.
+export type Stack = { id: string; name: string; agent?: string; agents?: string[]; kind: 'key' | 'login' | 'env'; accounts: Account[]; mode: StackMode; prefer?: string; next?: string; signing?: { id: string; url?: string; code?: boolean; error?: string } }
+
+// Who a command line agent is signed in as on this computer, and its sign in while one is open.
+// since is when it was last seen to become signed in; signedIn is unset until it was asked.
+export type Login = { agent: string; name: string; signedIn?: boolean; since?: number; who?: string; plan?: string; command: string; signing?: Stack['signing'] }

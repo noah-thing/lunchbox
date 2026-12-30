@@ -10,7 +10,7 @@ export async function roomCard(meta: RoomMeta, events: Event[], agents: AgentInf
   const ink = '#f2f0ea', dim = 'rgba(242,240,234,.62)', faint = 'rgba(242,240,234,.36)', line = 'rgba(242,240,234,.14)'
   const turns = events.flatMap((e) => (e.kind === 'say' ? [e.who] : e.kind === 'hands' ? [e.to] : []))
   const relay = turns.filter((w, i) => w !== turns[i - 1]).slice(0, 12)
-  const handoffs = events.filter((e) => e.kind === 'hands' || e.kind === 'wall').length
+  const handoffs = events.filter((e) => e.kind === 'hands' || (e.kind === 'wall' && !e.seats)).length
   const cost = events.reduce((n, e) => n + ((e.kind === 'say' || e.kind === 'hands') ? e.usage?.cost ?? 0 : 0), 0)
   const proofs = events.flatMap((e) => (e.kind === 'say' ? e.proof ?? [] : [])).filter((p) => p.ok)
   const first = events.find((e) => e.kind === 'you')?.at ?? meta.created

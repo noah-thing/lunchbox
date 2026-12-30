@@ -1,5 +1,5 @@
 import { cacheSaving, claudeCost, claudePrice, codexSaving, readSaving } from '../../shared/prices'
-import type { Act, Meter, Usage } from '../../shared/types'
+import type { Act, Meter, PlanWindow, Usage } from '../../shared/types'
 
 // Each CLI prints one JSON object per line. A parser folds those lines into a Turn and reports
 // what changed so the room can show text and activity while the agent is still working.
@@ -23,6 +23,10 @@ export type Turn = {
   last?: { read: number; written: number }
   // What this turn's five minute cache writes would have cost on top at the hour price.
   quick?: number
+  // The plan's windows as the provider reported them during the turn.
+  plan?: PlanWindow[]
+  // The turn cannot succeed any more, though the CLI would go on trying for a while.
+  lost?: boolean
 }
 
 // agents carries subagents as they change; each replaces the one with the same id. working is the
@@ -225,6 +229,9 @@ export function claudeLike(base?: Meter, resumed = false) {
         return null
       }
       case 'assistant': {
+        // What Claude Code has to say itself, a limit or a missing login, comes as a message from
+        // a model with this name. It is the error the result carries, not an answer.
+        if (o.message?.model === '<synthetic>') return null
         const used = o.message?.usage
         if (used && typeof used.cache_read_input_tokens === 'number') {
           turn.last = { read: used.cache_read_input_tokens, written: used.cache_creation_input_tokens ?? 0 }
@@ -241,6 +248,9 @@ export function claudeLike(base?: Meter, resumed = false) {
           }
         }
         streamed = false
+        // Each message is its own paragraph, so a tool that does not stream pieces never runs
+        // the end of one message into the start of the next.
+        if (delta && turn.text.trim() && !turn.text.endsWith('\n\n')) delta = (turn.text.endsWith('\n') ? '\n' : '\n\n') + delta.trimStart()
         const started = [...subs.values()].filter((s) => s.state === 'running' && s.tools === 0).map((s) => ({ ...s }))
         const tool = [...pending.values()].filter((t) => !SUBAGENT.test(t.name)).pop()
         const working = tool ? `${tool.name} ${detail(tool.input)}`.trim() : undefined
@@ -270,6 +280,12 @@ export function claudeLike(base?: Meter, resumed = false) {
         turn.acts.push(...acts)
         return acts.length || ended.length ? { acts: acts.length ? acts : undefined, agents: ended.length ? ended : undefined } : null
       }
+      // Claude Code reports the plan's windows with every request, so its usage is known without
+      // reading its login from the keychain.
+      case 'rate_limit_event': {
+        turn.plan = planWindows(o.rate_limit_info?.unifiedWindows)
+        return null
+      }
       case 'result': {
         const u = o.usage ?? {}
         const own = [u.input_tokens ?? 0, u.output_tokens ?? 0, u.cache_read_input_tokens ?? 0, u.cache_creation_input_tokens ?? 0, u.cache_creation?.ephemeral_1h_input_tokens ?? 0]
@@ -292,9 +308,13 @@ export function claudeLike(base?: Meter, resumed = false) {
         turn.usage = { input: sum(mine.rows, 0) + written, output: sum(mine.rows, 1), cached: sum(mine.rows, 2), cost: mine.cost, written, ...saved, v: 2 }
         // Claude Code says how long it asked for what it cached this turn to be kept.
         if (own[3] > 0 && u.cache_creation) turn.usage.ttl = own[3] > own[4] ? 300 : 3600
-        if (typeof o.result === 'string') turn.final = o.result
+        if (typeof o.result === 'string' && !o.is_error) turn.final = o.result
         if (o.session_id) turn.session = o.session_id
-        if (o.is_error) turn.error = typeof o.result === 'string' && o.result ? o.result : o.subtype || 'The agent stopped with an error'
+        if (o.is_error) {
+          // Without a result the words are in errors, the last one being what ended the turn.
+          const why = (Array.isArray(o.errors) ? o.errors : []).filter((e: unknown): e is string => typeof e === 'string' && !!e.trim() && !e.startsWith('[ede_diagnostic]')).pop()
+          turn.error = (typeof o.result === 'string' && o.result) || why || o.subtype || 'The agent stopped with an error'
+        }
         for (const d of o.permission_denials ?? []) turn.denied.push(d.tool_name + (d.tool_input?.command ? `(${String(d.tool_input.command).split(' ').slice(0, 2).join(' ')}:*)` : ''))
         return null
       }
@@ -352,54 +372,21 @@ export function codex(model = '', base?: Meter, resumed = false) {
         const [all, cached, output] = since?.every((n) => n >= 0) ? since : resumed && !before ? [0, 0, 0] : total
         const saved = codexSaving(model, cached)
         turn.usage = { input: all - cached, output, cached, cost: 0, saved, gross: saved, v: 2 }
+        // Anything it reported on the way, it got past.
+        delete turn.error
         return null
       }
       case 'turn.failed':
         turn.error = o.error?.message ?? 'Codex stopped'
         return null
-      case 'error':
-        turn.error = o.message ?? 'Codex stopped'
-        return null
-    }
-    return null
-  }
-  return { turn, line }
-}
-
-// Gemini CLI headless stream-json: init, message deltas, tool_use / tool_result pairs, result.
-export function gemini() {
-  const turn = newTurn()
-  const pending = new Map<string, { name: string; input: Record<string, unknown> }>()
-  function line(o: any): Update | null {
-    switch (o.type) {
-      case 'init':
-        return null
-      case 'message':
-        if (o.role === 'assistant' && o.content) {
-          turn.text += o.content
-          return { delta: o.content }
-        }
-        return null
-      case 'tool_use':
-        pending.set(o.tool_id, { name: o.tool_name, input: o.parameters ?? {} })
-        return { working: `${o.tool_name} ${detail(o.parameters)}`.trim() }
-      case 'tool_result': {
-        const call = pending.get(o.tool_id)
-        if (!call) return null
-        pending.delete(o.tool_id)
-        const act = toAct(call.name, call.input, toolText(o.output ?? o.error?.message ?? ''), o.status !== 'success')
-        turn.acts.push(act)
-        return { acts: [act] }
-      }
-      case 'error':
-        if (o.severity !== 'warning') turn.error = o.message
-        return null
-      case 'result': {
-        const s = o.stats ?? {}
-        // input_tokens counts the cached part too; `input` is what was billed in full.
-        const cached = s.cached ?? s.cached_tokens ?? 0
-        turn.usage = { input: s.input ?? Math.max(0, (s.input_tokens ?? 0) - cached), output: s.output_tokens ?? 0, cached, cost: 0 }
-        if (o.status && o.status !== 'success') turn.error ??= o.error?.message ?? 'Gemini stopped'
+      case 'error': {
+        const message = String(o.message ?? 'Codex stopped')
+        // A dropped connection is tried again and says so here; only a failure ends the turn.
+        const again = message.match(/^Reconnecting\W*(\d+)\/(\d+)/)
+        // With no login at all every try gets the same answer, forty seconds of them.
+        if (again && /missing bearer/i.test(message)) { turn.lost = true; turn.error = 'Not logged in. Run codex login' }
+        else if (again) return { working: `~Reconnecting, try ${again[1]} of ${again[2]}` }
+        else turn.error = message
         return null
       }
     }
@@ -412,50 +399,53 @@ export function gemini() {
 const AGY_FIELDS: Record<string, string> = { CommandLine: 'command', AbsolutePath: 'file_path', TargetFile: 'file_path', Path: 'path', SearchPath: 'path', DirectoryPath: 'path', Query: 'query', Url: 'url', Pattern: 'pattern' }
 const agyInput = (p: Record<string, unknown> = {}) => Object.fromEntries(Object.entries(p).map(([k, v]) => [AGY_FIELDS[k] ?? k, v]))
 
-// Antigravity CLI stream-json: init, then a step_update for each step as it starts and ends (text
-// arrives as deltas on agent_response steps), then result.
+// Antigravity over ACP: session/update notifications as the turn runs. Text streams as message
+// chunks; a tool call opens, may wait on a permission, and ends completed or failed. Usage comes
+// with the answer to session/prompt, which the runner hands to done().
 export function antigravity() {
   const turn = newTurn()
-  function line(o: any): Update | null {
-    switch (o.event) {
-      case 'init':
-        turn.session = o.conversation_id
-        turn.model = o.init?.model
-        return null
-      case 'step_update': {
-        const s = o.step_update ?? {}
-        if (s.step_type === 'agent_response') {
-          if (!s.text_delta) return null
-          turn.text += s.text_delta
-          return { delta: s.text_delta }
-        }
-        if (s.step_type !== 'tool') return null
-        const name = s.tool_name ?? s.tool_info?.name ?? 'tool'
-        const input = agyInput(s.tool_info?.parameters)
-        if (s.state === 'ACTIVE') return { working: `${name} ${detail(input)}`.trim() }
-        if (s.state !== 'DONE' && s.state !== 'ERROR') return null
-        const error = s.tool_info?.error?.message ?? ''
-        if (/denied permission/i.test(error)) turn.denied.push(name + (input.command ? `(${String(input.command).split(' ').slice(0, 2).join(' ')}:*)` : ''))
+  const calls = new Map<string, { name: string; input: Record<string, unknown> }>()
+  function update(u: any): Update | null {
+    switch (u?.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const text = u.content?.type === 'text' ? u.content.text ?? '' : ''
+        if (!text) return null
+        turn.text += text
+        return { delta: text }
+      }
+      case 'tool_call':
+      case 'tool_call_update': {
+        const id = String(u.toolCallId ?? '')
+        const known = calls.get(id)
+        const name = u.name ?? known?.name ?? u.kind ?? 'tool'
+        const input = u.rawInput || u.args ? agyInput(u.rawInput ?? u.args) : known?.input ?? {}
+        calls.set(id, { name, input })
+        if (u.status === 'pending' || u.status === 'in_progress') return { working: `${name} ${detail(input)}`.trim() }
+        if (u.status !== 'completed' && u.status !== 'failed') return null
+        calls.delete(id)
+        const raw = u.rawOutput?.output ?? u.rawOutput?.error ?? toolText((u.content ?? []).map((c: any) => c?.content))
         // Commands come back with when they ran and their exit line in front of what they printed.
-        const out = toolText(s.tool_info?.output ?? error).replace(/^Created At:[^\n]*\nCompleted At:[^\n]*\n/, '').replace(/\n\nCommand output:\n/, '\n')
-        const act = toAct(name, input, out, s.state === 'ERROR')
+        const out = String(raw ?? '').replace(/^Created At:[^\n]*\nCompleted At:[^\n]*\n/, '').replace(/\n\nCommand output:\n/, '\n')
+        const act = toAct(name, input, out, u.status === 'failed')
         turn.acts.push(act)
         return { acts: [act], working: '' }
-      }
-      case 'result': {
-        const r = o.result ?? {}
-        const u = r.usage ?? {}
-        // input_tokens leaves out what was read from cache; thinking is billed as output.
-        turn.usage = { input: u.input_tokens ?? 0, output: (u.output_tokens ?? 0) + (u.thinking_tokens ?? 0), cached: u.cache_read_tokens ?? 0, cost: 0 }
-        turn.session ??= r.conversation_id
-        if (r.status && r.status !== 'SUCCESS') turn.error ??= r.error ?? 'Antigravity stopped'
-        if (!turn.text && r.response) turn.text = r.response
-        return null
       }
     }
     return null
   }
-  return { turn, line }
+  // A refused permission is kept the way the other agents name theirs, so the room can offer it.
+  function refused(call: any) {
+    const input = agyInput(call?.rawInput ?? call?.args)
+    turn.denied.push((call?.name ?? 'tool') + (input.command ? `(${String(input.command).split(' ').slice(0, 2).join(' ')}:*)` : ''))
+  }
+  function done(r: any) {
+    const u = r?.usage ?? {}
+    // inputTokens leaves out what was read from cache; thinking is billed as output.
+    turn.usage = { input: u.inputTokens ?? 0, output: (u.outputTokens ?? 0) + (u.thoughtTokens ?? 0), cached: u.cachedReadTokens ?? 0, cost: 0 }
+    if (r?.stopReason === 'max_tokens') turn.error ??= 'Antigravity ran out of room for its answer'
+    else if (r?.stopReason === 'refusal') turn.error ??= 'Antigravity refused this request'
+  }
+  return { turn, update, refused, done }
 }
 
 // Limits read differently in every CLI. Anything that says the plan or quota is used up counts,
@@ -512,4 +502,20 @@ export function plain(text: string) {
   // Google closed the free personal sign in for Gemini CLI in November 2026.
   if (/IneligibleTierError|no longer supported for Gemini Code Assist for individuals/i.test(message)) return 'Google no longer lets Gemini CLI sign in with a personal Google account. Add Antigravity in Agents, the Google CLI that replaced it, or Gemini API with a free key from aistudio.google.com'
   return message.replace(/\s+/g, ' ').trim()
+}
+
+const WINDOW_LABELS: Record<string, [string, string]> = { five_hour: ['5h', '5 hours'], seven_day: ['week', 'Week'], seven_day_opus: ['week-opus', 'Week, Opus'], seven_day_sonnet: ['week-sonnet', 'Week, Sonnet'] }
+
+// Claude's windows as its stream and its cached usage report them: a share used (0 to 1 in the
+// stream, 0 to 100 in the cache) and when each resets (seconds, or a date).
+export function planWindows(raw: Record<string, { utilization?: number | null; resetsAt?: number; resets_at?: string } | null> | undefined, percent = false): PlanWindow[] | undefined {
+  if (!raw) return undefined
+  const out: PlanWindow[] = []
+  for (const [k, [id, label]] of Object.entries(WINDOW_LABELS)) {
+    const w = raw[k]
+    if (!w || typeof w.utilization !== 'number') continue
+    const resets = w.resetsAt ? w.resetsAt * 1000 : w.resets_at ? Date.parse(w.resets_at) : undefined
+    out.push({ id, label, used: percent ? w.utilization / 100 : w.utilization, resets })
+  }
+  return out.length ? out : undefined
 }

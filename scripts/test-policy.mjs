@@ -8,6 +8,8 @@ await build({ entryPoints: ['electron/policy.ts'], bundle: true, platform: 'node
 const { classify, decide } = await import(pathToFileURL(out).href)
 
 const root = '/Users/me/project'
+// cmd.exe has no # comments, so what follows one is judged there.
+const windows = process.platform === 'win32'
 const cases = [
   ['ls -la', 'read'], ['git status && git diff', 'read'], ['cat package.json | jq .name', 'read'], ['node --version', 'read'],
   ['npm test', 'write'], ['echo hi > notes.txt', 'write'], ['mkdir build', 'write'], ['sed -i "" s/a/b/ x.ts', 'write'],
@@ -25,6 +27,12 @@ const cases = [
   // Reads that are not: a named branch, a script asked for its version, tree writing a file.
   ['git branch', 'read'], ['git branch -a', 'read'], ['git branch -D feature', 'write'], ['git branch new-idea', 'write'],
   ['./anything.sh -v', 'write'], ['npm --version', 'read'], ['tree -L 2', 'read'], ['tree -o out.txt', 'write'],
+  // Quotes, comments and heredocs that would hide the command after them, and flags the shell puts together.
+  ["ls # what's here\nrm notes.txt # isn't needed", 'write'], ["ls # what's here\nrm ~/notes.txt # isn't needed", 'outside'], ['ls # the files; and then some', windows ? 'write' : 'read'],
+  ['echo a#b; rm x', 'write'], ['ls # $(rm x)', windows ? 'outside' : 'read'], ["cat <<'EOF'\nit's\nEOF\nrm x; echo don\\'t", 'write'], ['cat <<EOF\n# $(rm x)\nEOF', 'outside'],
+  ['cat =(rm x)', 'write'], ["ls *(e:'rm x':)", 'write'], ['ls "a (copy)"', 'read'], ['ls a\\ \\(copy\\)', 'read'], ['grep "=(" app.ts', 'read'],
+  ['find . "-delete"', 'write'], ['find . -name "*.ts"', 'read'], ['find . -{print,delete}', 'write'], ['find . ${x:--delete}', 'outside'], ["find . $'-delete'", 'outside'], ['find ${HOME} -name x', 'read'],
+  ['tree "-o" out.txt', 'write'], ['rg "--pre=./x" foo', 'write'], ['git diff "--output=x"', 'write'],
   // Paths that leave the folder without starting with / or ..
   ['echo x > ./../../.zshrc', 'outside'], ['rm sub/../../other/file', 'outside'], ['echo x > ${HOME}/.zshrc', 'outside'],
   ['echo x >| ~/.zshrc', 'outside'], ['echo x >&~/.zshrc', 'outside'], ['dd if=a of=/tmp/b', 'outside'], ['cp a.txt $TARGET/', 'outside'],

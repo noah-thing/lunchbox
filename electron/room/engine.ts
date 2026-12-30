@@ -10,7 +10,9 @@ import { classify } from '../../shared/route'
 import { clean, tidy } from '../../shared/clean'
 import { DESIGN_SOURCES, DIRECTION, directionGist, spark, studioChecks } from '../../shared/studio'
 import { describe as schedule } from '../../shared/flow'
-import { detect, run, type Result } from '../agents'
+import { detect, run, stackOf, type Result } from '../agents'
+import type { Seat, Stacks } from '../stack'
+import { NO_CREDIT, signedOut } from '../../shared/wall'
 import { plain } from '../agents/parse'
 import type { Guard, Hands, Tool, Watch } from '../hands'
 import { rates } from '../../shared/prices'
@@ -30,6 +32,8 @@ import { binsOf, instead, reach, refusals, REFUSED, shims, type Reach } from './
 type Hooks = {
   emit(channel: string, payload: unknown): void
   turned?(agent: string, usage: Usage): void
+  // The plan's windows an agent reported during a turn, and the account it ran on.
+  planned?(agent: string, seat: Seat | null, windows: import('../../shared/types').PlanWindow[]): void
   notify(title: string, body: string, room: string): void
   packs(): Pack[]
   // Tools from outside the room: the built-in browser and any MCP servers the person connected.
@@ -47,11 +51,24 @@ type Task = (
   | { kind: 'job'; from: string; job: string; context?: string }
 ) & { cut?: { who: string; text: string } }
 
+// seats holds the accounts this message was already turned away by, so two with short waits do not pass it back and forth.
 // tried holds who already failed on this message, so a failure everyone shares is not handed round in circles.
 // main is who follows the conversation for this message: the room's main agent, or its stand-in.
 // Everyone else who takes part gets a briefing instead of the log.
 // host: the turn that called for help, so what the helpers write is shown inside it.
-type Ctx = { gen: number; hops: { n: number }; arena?: string; allow?: string[]; depth?: number; models?: Record<string, string>; tried?: Set<string>; main?: string; host?: { turn: string; mark: () => number } }
+type Ctx = { gen: number; hops: { n: number }; arena?: string; allow?: string[]; depth?: number; models?: Record<string, string>; tried?: Set<string>; seats?: Set<string>; main?: string; host?: { turn: string; mark: () => number } }
+// What a crewmate hands back: its report, not the running commentary it wrote while it worked
+// ("I'll search X… First pass… Narrowing…"), which the room already showed live. The last
+// message is the report when it carries most of the text; a short sign off after the real answer
+// keeps everything, so nothing of substance is dropped.
+export function answerOf(r: Pick<Result, 'text' | 'final'>, helping: boolean) {
+  const last = r.final?.trim()
+  if (!helping || !last || last === r.text.trim()) return r.text
+  return last.length >= r.text.trim().length - last.length ? last : r.text
+}
+
+// A key the provider refused or a login that lapsed: that account is out, the agent is not.
+const refused = (who: string, error: string) => signedOut(who, error) || NO_CREDIT.test(error) || /\b401\b|\b403\b|invalid.{0,20}(api )?key|incorrect api key|unauthori[sz]ed|not (signed|logged) in|log ?in again|sign ?in again|expired|authenticat/i.test(error)
 const within = (ctx: Ctx) => (ctx.host ? { inside: { turn: ctx.host.turn, mark: ctx.host.mark() } } : {})
 type Said = { who: string; text: string; asks: { to: string; ask: string }[] }
 
@@ -91,6 +108,8 @@ const WARM_MIN = 30000
 const SOON = (ttl: number) => (ttl >= 3600 ? 300e3 : 45e3)
 type Warmth = {
   session: string; model?: string; access: Access; tools: Tool[]
+  // The stacked account the session lives on, where its cache is.
+  seat?: Seat | null
   // When the last real turn ended, how long its cache lives, and how big the session was.
   at: number; ttl: number; size: number
   // The session caches for five minutes by the room's choice, so a ping has to ask for the same.
@@ -107,6 +126,8 @@ function designFiles(workspace: string) {
 
 export class Engine {
   agents: AgentInfo[] = []
+  // Several accounts behind one agent, set by the app; tests run without.
+  stacks?: Stacks
   private lives = new Map<string, Live>()
   private procs = new Map<string, Set<{ stop(): void; done: Promise<unknown> }>>()
   private queues = new Map<string, Promise<unknown>>()
@@ -136,7 +157,8 @@ export class Engine {
   private agent = (id: string) => this.agents.find((a) => a.id === id)
   private name = (id: string) => this.agent(id)?.short ?? id
 
-  why(id: string): string | null {
+  // folder adds what holds for a room there: which of an agent's accounts it may use.
+  why(id: string, folder?: string): string | null {
     const a = this.agent(id)
     if (!a) return 'is not set up'
     if (this.store.settings.disabled.includes(id)) return 'is turned off'
@@ -145,7 +167,12 @@ export class Engine {
     if (spent && spent.until > Date.now()) return 'is out until it resets'
     const budget = this.store.settings.budgets[id]
     if (budget > 0 && (this.store.totals().today[id]?.cost ?? 0) >= budget) return 'is over today\'s budget'
-    return null
+    return (folder && this.stacks?.out(stackOf(id), folder)?.why) || null
+  }
+
+  private until(id: string, folder: string) {
+    const spent = this.store.spent[id]?.until
+    return spent && spent > Date.now() ? spent : this.stacks?.out(stackOf(id), folder)?.until
   }
 
   // The next crewmate who can take the work, in crew order, preferring one with the same hands.
@@ -155,7 +182,7 @@ export class Engine {
     const needTools = this.agent(from)?.tools
     const order = [...meta.crew.slice(meta.crew.indexOf(from) + 1), ...meta.crew.slice(0, Math.max(0, meta.crew.indexOf(from)))]
     const outside = this.agents.filter((a) => !meta.crew.includes(a.id) && a.ready).map((a) => a.id)
-    const ok = [...order, ...outside].filter((id) => id !== from && id !== asker && !tried?.has(id) && !this.why(id))
+    const ok = [...order, ...outside].filter((id) => id !== from && id !== asker && !tried?.has(id) && !this.why(id, meta.workspace))
     return ok.find((id) => !needTools || this.agent(id)?.tools) ?? ok[0] ?? null
   }
 
@@ -299,7 +326,7 @@ export class Engine {
     const r = await this.snaps.restore(meta.workspace, ref)
     const said = this.store.events(room).find((e) => e.id === target.event)
     const what = said?.kind === 'you' ? `before “${title(said.text)}”` : 'where it was before the rewind'
-    this.add(room, { kind: 'note', text: `Put the folder back ${what}.${r.removed ? ` ${r.removed} new file${r.removed > 1 ? 's were' : ' was'} removed.` : ''}`, undo: r.undo })
+    this.add(room, { kind: 'note', text: `Put the folder back ${what}.${r.removed ? ` ${r.removed} new file${r.removed > 1 ? 's were' : ' was'} removed.` : ''}${r.kept.length ? ` ${r.kept.join(', ')} ${r.kept.length > 1 ? 'are' : 'is'} too large for checkpoints, so ${r.kept.length > 1 ? 'they were' : 'it was'} left as ${r.kept.length > 1 ? 'they are' : 'it is'}.` : ''}`, undo: r.undo })
     return r
   }
 
@@ -500,13 +527,13 @@ export class Engine {
     // A timer that fires late, after the computer slept, finds the cache gone: a ping would then
     // pay to write it all again for nobody.
     const gone = !meta || meta.archived || meta.sessions[who] !== w.session || this.store.settings.saving?.warm === false || Date.now() > lapses - 5000
-    if (gone || this.why(who)) return this.cool(room, who)
+    if (gone || this.why(who) || (w.seat && this.stacks && !this.stacks.works(w.seat))) return this.cool(room, who)
     const saving = this.store.settings.saving ?? {}
     const grant = this.hands?.grant(w.tools, { kind: 'refuse' })
     const running = run(who, {
       prompt: PING, system: '', fresh: false, cwd: meta.workspace, access: w.access, model: w.model, session: w.session, fork: true,
       hands: grant?.url || undefined, hook: grant?.hook || undefined, guarded: true, outputs: saving.trim !== false ? outputs(room) : undefined,
-      effort: this.store.settings.effort?.[who], lean: saving.lean, short: w.short,
+      effort: this.store.settings.effort?.[who], lean: saving.lean, short: w.short, seat: w.seat ?? undefined,
     }, this.store.keys(), () => {})
     const procs = this.procs.get(room) ?? new Set()
     this.procs.set(room, procs)
@@ -625,7 +652,7 @@ export class Engine {
     const ctx: Ctx = { gen, hops: { n: 0 }, main }
     if (arena) {
       const id = uid()
-      const crew = meta.crew.filter((c) => !this.why(c))
+      const crew = meta.crew.filter((c) => !this.why(c, meta.workspace))
       if (!crew.length) this.add(room, { kind: 'note', tone: 'warn', text: 'Nobody in the crew can answer right now. Each agent is out, turned off or over its budget; see Pool for when they are back.' })
       await Promise.all(crew.map((who) => this.turn(room, who, { kind: 'reply' }, access, { ...ctx, arena: id })))
     } else {
@@ -715,6 +742,14 @@ export class Engine {
     } else if (a.type === 'retry') {
       this.enqueue(room, async (gen) => { await this.conversation(room, a.who, { kind: 'retry', tools: a.tools }, access, { gen, hops: { n: 0 }, allow: a.tools, main: this.main(this.store.room(room)) }); this.settle(room) })
     }
+    this.changed(room)
+  }
+
+  // Gives an agent the work it had to leave, once what kept it from it is put right: a sign in.
+  again(room: string, ref: string, access: Access) {
+    const e = this.store.events(room).find((x) => x.id === ref)
+    if (e?.kind !== 'wall') return
+    this.enqueue(room, async (gen) => { await this.conversation(room, e.from, { kind: 'reply' }, access, { gen, hops: { n: 0 }, main: this.main(this.store.room(room)) }); this.settle(room) })
     this.changed(room)
   }
 
@@ -860,9 +895,10 @@ export class Engine {
     })
   }
 
-  private keep(room: string, who: string, r: Result) {
+  private keep(room: string, who: string, r: Result, seat: Seat | null = null) {
     this.store.update(room, (m) => {
       m.sessions[who] = r.session!
+      if (seat) (m.seats ??= {})[who] = seat.id
       if (r.meter) (m.meters ??= {})[who] = { ...r.meter, session: r.session! }
     })
   }
@@ -870,11 +906,11 @@ export class Engine {
   private async turn(room: string, who: string, task: Task, access: Access, ctx: Ctx): Promise<Said | null> {
     const meta = this.store.room(room)
     if (!meta || (this.gens.get(room) ?? 0) !== ctx.gen) return null
-    const blocked = this.why(who)
+    const blocked = this.why(who, meta.workspace)
     if (blocked) {
       const next = ctx.arena ? null : this.fallback(meta, who, task.kind === 'answer' || task.kind === 'job' ? task.from : undefined, ctx.tried)
       if (next && ctx.main === who) ctx.main = next
-      this.add(room, { kind: 'wall', from: who, to: next ?? '', arena: ctx.arena, reason: blocked, until: this.store.spent[who]?.until, ...within(ctx) })
+      this.add(room, { kind: 'wall', from: who, to: next ?? '', arena: ctx.arena, reason: blocked, until: this.until(who, meta.workspace), ...within(ctx) })
       if (!next || ++ctx.hops.n > this.maxHops()) return null
       return this.turn(room, next, task, access, ctx)
     }
@@ -884,7 +920,11 @@ export class Engine {
     // Rooms that had Expert on before starting points existed get theirs on their next turn.
     if (meta.studio && !meta.sparks) this.store.update(room, (m) => Object.assign(m, this.inspire(room)))
     const pack = this.hooks.packs().find((p) => p.id === meta.pack)
-    const session = meta.sessions[who]
+    // A stacked agent takes a seat on one of its accounts. A session lives on the account it began
+    // on, so it only resumes there; another account starts its own and gets the whole room.
+    const at = stackOf(who)
+    const seat = this.stacks?.pick(at, meta.seats?.[who], meta.workspace, Date.now(), ctx.seats) ?? this.stacks?.pick(at, meta.seats?.[who], meta.workspace) ?? null
+    const session = !seat || (meta.seats?.[who] ?? 'main') === seat.id ? meta.sessions[who] : undefined
     // Only the CLIs Lunchbox knows how to resume get a delta; a connector always gets the whole room.
     const resumed = !!session && ['claude', 'codex', 'grok', 'antigravity'].includes(who)
     const events = this.store.events(room)
@@ -892,7 +932,7 @@ export class Engine {
     const upto = events.length
     // Crewmates who are out right now are named in the request, not the protocol, so the cached
     // protocol stays the same when someone hits a limit and comes back.
-    const out = meta.crew.filter((id) => id !== who && this.why(id)).map(this.name)
+    const out = meta.crew.filter((id) => id !== who && this.why(id, meta.workspace)).map(this.name)
     // The checklist goes with the person's message once: not again on a continue or a retry of it.
     const asked = meta.studio && task.kind !== 'continue' && task.kind !== 'retry' ? events.findLast((e) => e.kind === 'you') : undefined
     const checks = asked?.kind === 'you' ? studioChecks(task.kind === 'answer' || task.kind === 'job' ? `${asked.text}\n${task.kind === 'answer' ? task.ask : task.job}` : asked.text) : ''
@@ -995,7 +1035,7 @@ export class Engine {
       model: ctx.models?.[who] || this.store.settings.models[who] || me.model, session: resumed ? session : undefined, meter: resumed && meta.meters?.[who]?.session === session ? meta.meters[who] : undefined, allow: ctx.allow, hands: grant?.url || undefined, bench,
       hook: grant?.hook || undefined, outputs: shorten ? outputs(room) : undefined, effort: this.store.settings.effort?.[who], lean: saving.lean, short,
       inbox: grant?.hook || http ? inbox : undefined, unload: this.store.settings.unload, ownBrowser: held.includes('browser_open'), limits: this.store.settings.limits,
-      env: me.via === 'cli' ? refusals(me, this.agents, meta.crew, held, nested) : undefined, front: this.front || undefined,
+      env: me.via === 'cli' ? refusals(me, this.agents, meta.crew, held, nested) : undefined, front: this.front || undefined, scheduled: !!meta.flow, seat: seat ?? undefined,
     }, this.store.keys(), (u) => {
       if (u.delta) lt.text += u.delta
       if (u.acts) {
@@ -1039,12 +1079,15 @@ export class Engine {
     let r: Result
     // A launch can throw, a full disk while writing the prompt file say. The turn still ends here,
     // and the room's queue reports what broke.
+    this.stacks?.begin(seat)
     try {
       r = await running.done
+      if (r.plan) this.hooks.planned?.(who, seat, r.plan)
       // Whatever a tool or model leaves in its output that was never meant to be read goes here,
       // before the reply is shown, stored, remembered or handed to another agent.
-      r = { ...r, text: clean(r.text) }
+      r = { ...r, text: clean(answerOf(r, task.kind === 'answer')) }
     } finally {
+      this.stacks?.end(seat, !!r! && !r.limit && !r.error)
       grant?.revoke()
       procs.delete(running)
       live.turns = live.turns.filter((t) => t !== lt)
@@ -1054,7 +1097,7 @@ export class Engine {
     if (looped) {
       this.store.record(who, room, r.usage)
       this.hooks.emit('ledger', this.ledger())
-      if (r.session && me.via === 'cli') this.keep(room, who, r)
+      if (r.session && me.via === 'cli') this.keep(room, who, r, seat)
       this.flushed.delete(lt.id)
       this.add(room, { kind: 'say', who, text: clean(lt.text).trim(), acts: r.acts.length ? r.acts : lt.acts, usage: r.usage, ms: r.ms })
       const other = this.fallback(meta, who)
@@ -1105,7 +1148,7 @@ export class Engine {
       if (lt.text.trim() && !already) this.add(room, { kind: 'say', who, text: clean(lt.text).trim(), acts: r.acts, error: 'Stopped' })
       return null
     }
-    if (r.session && me.via === 'cli') this.keep(room, who, r)
+    if (r.session && me.via === 'cli') this.keep(room, who, r, seat)
     // A new session's first request reads the shared part from cache. Where even that had run
     // out, everything it sent counts as shared, so a later saving can only be counted low.
     if (who === 'claude' && r.session && r.first && !resumed) {
@@ -1124,26 +1167,32 @@ export class Engine {
     if (short && !resumed && r.session) this.store.update(room, (m) => { (m.quick ??= {})[who] = r.session! })
     // Only a session the person is talking to is worth keeping warm for them.
     if (who === 'claude' && r.session && r.last && ttl && !r.error && !r.limit && saving.warm !== false && !unattended) {
-      this.keepWarm(room, who, { session: r.session, model: r.model, access, tools, at: Date.now(), ttl, size: r.last.read + r.last.written, short })
+      this.keepWarm(room, who, { session: r.session, model: r.model, access, tools, at: Date.now(), ttl, size: r.last.read + r.last.written, short, seat })
     }
 
     // A reply that got partway before the limit is kept, and the limit still counts.
-    if (r.text && r.limit) {
-      this.store.spent[who] = { until: r.limit.until, reason: 'limit' }
+    if (r.text && r.limit && this.rest(who, seat, r.limit.until, meta.workspace)) {
+      this.store.spent[who] = { until: this.stacks?.back(stackOf(who)) || r.limit.until, reason: 'limit' }
       this.store.saveState()
       this.hooks.emit('ledger', this.ledger())
     }
     if (!r.text && (r.limit || r.error)) {
       if (r.error) r.error = plain(r.error)
-      if (r.limit) this.store.spent[who] = { until: r.limit.until, reason: r.error ?? 'limit' }
-      else this.store.health[who] = r.error!
+      if (r.limit) { if (this.rest(who, seat, r.limit.until, meta.workspace)) this.store.spent[who] = { until: this.stacks?.back(stackOf(who)) || r.limit.until, reason: r.error ?? 'limit' } }
+      else {
+        const out = signedOut(who, r.error!)
+        const spare = seat && refused(who, r.error!) && this.stacks?.broke(seat, r.error!, meta.workspace)
+        // Who is signed in is shown by itself, where it can be put right, not as the agent's last error.
+        if (out) this.stacks?.lapsed(stackOf(who) ?? `login:${who}`, seat?.id)
+        else if (!spare) this.store.health[who] = r.error!
+      }
       this.store.saveState()
       if (r.limit) this.hooks.emit('ledger', this.ledger())
       else this.refresh()
       // Edits and commands from before the failure stay on the record, so whoever takes over and
       // the proof check know about them.
       if (r.acts.length) this.add(room, { kind: 'say', who, text: '', acts: r.acts, usage: r.usage, arena: ctx.arena, ms: r.ms })
-      return this.handOn(room, meta, who, task, access, ctx, r.limit ? 'hit its limit' : r.error!, r.limit?.until)
+      return this.handOn(room, meta, who, task, access, ctx, r.limit ? 'hit its limit' : r.error!, r.limit?.until, seat)
     }
     if (this.store.health[who]) {
       delete this.store.health[who]
@@ -1163,6 +1212,8 @@ export class Engine {
       }
     } else {
       const draft = { kind: 'say' as const, who, text: parsed.text || (parsed.asks.length ? `Asking ${parsed.asks.map((a) => this.name(a.to)).join(' and ')}.` : r.text), acts: r.acts, usage: r.usage, arena: ctx.arena, ms: r.ms,
+        // Which account answered, once an agent has more than one.
+        ...(seat && this.stacks && this.stacks.size(seat.stack) > 1 ? { seat: seat.label } : {}),
         ...(inner.host?.turn === lt.id ? { turn: lt.id } : within(ctx)),
         // A CLI can fail after writing part of its answer: the text is kept and the failure shown under it.
         ...(r.error && !r.limit ? { error: plain(r.error) } : {}) }
@@ -1208,13 +1259,33 @@ export class Engine {
       })
     }
     // A reply cut off by a limit is kept above, and the task carries on with someone else.
-    if (r.limit && !ctx.arena) return this.handOn(room, meta, who, { ...task, cut: { who, text: r.text } }, access, ctx, 'hit its limit', r.limit.until)
+    if (r.limit && !ctx.arena) return this.handOn(room, meta, who, { ...task, cut: { who, text: r.text } }, access, ctx, 'hit its limit', r.limit.until, seat)
+    // It answered, so an account that was out earlier in this message may be asked again.
+    if (seat) for (const k of ctx.seats ?? []) if (k.startsWith(`${seat.stack}/`)) ctx.seats!.delete(k)
     return { who, text: r.text, asks: parsed.asks }
   }
 
   // Passes a task on after its agent stopped: to the next one in line, or to the person once the
   // crew has handed it round too often.
-  private handOn(room: string, meta: RoomMeta, who: string, task: Task, access: Access, ctx: Ctx, reason: string, until?: number): Promise<Said | null> | null {
+  private handOn(room: string, meta: RoomMeta, who: string, task: Task, access: Access, ctx: Ctx, reason: string, until?: number, seat: Seat | null = null): Promise<Said | null> | null {
+    // Another account in the agent's own stack carries on first, with the same memory.
+    if (seat) (ctx.seats ??= new Set()).add(`${seat.stack}/${seat.id}`)
+    const next = seat && this.stacks?.pick(seat.stack, undefined, meta.workspace, Date.now(), ctx.seats)
+    if (next && next.id !== seat.id && (until !== undefined || refused(who, reason)) && ++ctx.hops.n <= this.maxHops()) {
+      this.add(room, { kind: 'wall', from: who, to: who, until, reason, seats: [seat.label, next.label], arena: ctx.arena, ...within(ctx) })
+      return this.turn(room, who, task, access, ctx)
+    }
+    return this.passOn(room, meta, who, task, access, ctx, reason, until)
+  }
+
+  // An account at its limit rests; the agent itself is out only once no account is left.
+  private rest(who: string, seat: Seat | null, until: number, folder: string) {
+    if (!seat || !this.stacks || this.stacks.size(seat.stack) < 2) return true
+    this.stacks.cool(seat, until, folder)
+    return !this.stacks.alive(seat.stack)
+  }
+
+  private passOn(room: string, meta: RoomMeta, who: string, task: Task, access: Access, ctx: Ctx, reason: string, until?: number): Promise<Said | null> | null {
     // In side by side everyone is already answering, so a failed slot stays empty and says why.
     ctx.tried = (ctx.tried ?? new Set()).add(who)
     const next = ctx.arena ? null : this.fallback(meta, who, task.kind === 'answer' || task.kind === 'job' ? task.from : undefined, ctx.tried)

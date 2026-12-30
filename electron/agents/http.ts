@@ -53,7 +53,11 @@ async function failure(res: Response) {
     const j = JSON.parse(body)
     message = j.error?.message ?? j.error ?? j.message ?? message
   } catch {}
-  return new Error(`${res.status} ${typeof message === 'string' ? message : JSON.stringify(message)}`.trim())
+  let text = `${res.status} ${typeof message === 'string' ? message : JSON.stringify(message)}`.trim()
+  // How long to wait is often only in the header.
+  const wait = Number(res.headers.get('retry-after'))
+  if (res.status === 429 && wait > 0 && !/\b(in|after)\s+\d/i.test(text)) text += ` (try again in ${Math.ceil(wait)}s)`
+  return new Error(text)
 }
 
 // Something else can be listening where a local server is expected. Only an answer in the
@@ -259,7 +263,7 @@ const jsonArgs = (raw: unknown): { args: Record<string, unknown>; bad?: string }
 const params = (s: Spec) => ({ type: 'object', properties: s.input, required: s.required ?? Object.keys(s.input) })
 
 // A server that has no tool calling says so in its own words.
-const NO_TOOLS = /does not support tools|tool(s| use| call(s|ing)?)? (is|are) not supported|not support (tool|function)|unsupported.*(tool|function)|no endpoints found that support tool|function calling is not/i
+const NO_TOOLS = /does not support tools|tool(s| use| call(s|ing)?)? (is|are) not supported|not support (tool|function)|unsupported.*(tool|function)|no endpoints found that support tool|function calling is not|(does not|doesn't) support function calling|function tools .*not supported/i
 
 function anthropicWire(a: Ask): Wire {
   const head = headers(a.p, a.key)

@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import type { Hit, RoomSummary, Skill } from '../shared/types'
 import { Loader, Sure } from './ui/bits'
 import { Logo } from './ui/Logo'
-import { IconAgents, IconBrowser, IconClock, IconFlows, IconImport, IconInbox, IconLibrary, IconPin, IconPlus, IconPool, IconSave, IconSearch, IconSettings, IconWorkshop } from './ui/icons'
+import { IconAgents, IconBrowser, IconClock, IconFlows, IconImport, IconInbox, IconLibrary, IconPin, IconPlus, IconPool, IconSave, IconSearch, IconStack, IconSettings, IconWorkshop } from './ui/icons'
 import { Onboarding } from './views/Onboarding'
 import { RoomView } from './views/Room'
 import { NewRoom } from './views/NewRoom'
@@ -11,12 +11,14 @@ import { Agents } from './views/Agents'
 import { Settings } from './views/Settings'
 import { Flows } from './views/Flows'
 import { Pool } from './views/Pool'
+import { Stacks } from './views/Stacks'
 import { WaitingPage } from './views/Waiting'
 import { ReportSheet } from './views/Report'
 import { Notices } from './ui/Notices'
 import { rove } from './ui/Access'
 import { Guard } from './ui/Guard'
 import { openReport, type ReportOpen } from './lib/report'
+import { SignInSheet } from './ui/SignIn'
 import { Savings } from './views/Savings'
 import { FreeModels } from './views/Free'
 import { Library } from './views/Library'
@@ -35,11 +37,11 @@ import { ACCESS, ago, boot, desk, mod, reload, unavailable, useApp, type Access 
 export type View =
   | { name: 'room'; id: string; focus?: string }
   | { name: 'new'; skill?: Skill; pack?: string; text?: string; send?: boolean; crew?: string[] }
-  | { name: 'agents' } | { name: 'free' } | { name: 'settings'; edit?: string } | { name: 'pool' } | { name: 'savings' } | { name: 'library' } | { name: 'browser' } | { name: 'waiting' }
+  | { name: 'agents' } | { name: 'free' } | { name: 'settings'; edit?: string } | { name: 'pool' } | { name: 'stacks' } | { name: 'savings' } | { name: 'library' } | { name: 'browser' } | { name: 'waiting' }
   | { name: 'flows'; edit?: string; template?: string }
-  | { name: 'workshop' }
+  | { name: 'workshop'; idea?: string }
 export type Look = 'lunchbox' | 'neyra'
-const VIEWS: View['name'][] = ['room', 'new', 'agents', 'free', 'settings', 'pool', 'savings', 'library', 'browser', 'waiting', 'flows', 'workshop']
+const VIEWS: View['name'][] = ['room', 'new', 'agents', 'free', 'settings', 'pool', 'stacks', 'savings', 'library', 'browser', 'waiting', 'flows', 'workshop']
 
 const saved = <T,>(key: string, fallback: T): T => {
   try { const v = localStorage.getItem('lb.' + key); return v ? JSON.parse(v) : fallback } catch { return fallback }
@@ -125,6 +127,12 @@ export function App() {
     const open = (e: Event) => setReport((e as CustomEvent<ReportOpen>).detail ?? {})
     addEventListener('lb:report', open)
     return () => removeEventListener('lb:report', open)
+  }, [])
+  const [signing, setSigning] = useState<{ agent?: string } | null>(null)
+  useEffect(() => {
+    const open = (e: Event) => setSigning({ agent: (e as CustomEvent<string | undefined>).detail || undefined })
+    addEventListener('lb:signin', open)
+    return () => removeEventListener('lb:signin', open)
   }, [])
   const [access, setAccessState] = useState<Access>(() => { const a = saved<Access>('access', 'workspace'); return ACCESS.some((x) => x.id === a) ? a : 'workspace' })
   const [workspace, setWorkspaceState] = useState<string>(() => { const w = saved<unknown>('workspace', ''); return typeof w === 'string' ? w : '' })
@@ -307,6 +315,7 @@ export function App() {
     ...flows.map((f) => ({ group: 'Flows' as const, label: `Run ${f.name}`, hint: steps(f.steps.length), run: async () => { const room = await desk.call('flows:run', f.id); if (room) go({ name: 'room', id: room }) } })),
     { group: 'Go to', label: 'Flows', hint: `${mod}⇧F`, run: () => go({ name: 'flows' }) },
     { group: 'Go to', label: 'Pool', hint: `${mod}⇧P`, run: () => go({ name: 'pool' }) },
+    { group: 'Go to', label: 'Stacks', hint: 'Several accounts behind one agent', run: () => go({ name: 'stacks' }) },
     { group: 'Go to', label: 'Savings', hint: `${mod}⇧S`, run: () => go({ name: 'savings' }) },
     { group: 'Go to', label: 'Library', hint: `${mod}⇧L`, run: () => go({ name: 'library' }) },
     { group: 'Go to', label: 'Workshop', hint: 'Add what Lunchbox is missing', run: () => go({ name: 'workshop' }) },
@@ -344,6 +353,7 @@ export function App() {
         <div className="sbgap" />
         <button className={`sbitem${on('flows') ? ' on' : ''}`} onClick={() => go({ name: 'flows' })}>{on('flows') && sel}<IconFlows />Flows{running.length ? <Loader size={10} /> : flows.length ? <small>{flows.filter((f) => f.on && f.every).length || ''}</small> : null}</button>
         <button className={`sbitem${on('pool') ? ' on' : ''}`} onClick={() => go({ name: 'pool' })}>{on('pool') && sel}<IconPool />Pool</button>
+        <button className={`sbitem${on('stacks') ? ' on' : ''}`} onClick={() => go({ name: 'stacks' })}>{on('stacks') && sel}<IconStack />Stacks</button>
         <button className={`sbitem${on('savings') ? ' on' : ''}`} onClick={() => go({ name: 'savings' })}>{on('savings') && sel}<IconSave />Savings</button>
         <button className={`sbitem${on('library') ? ' on' : ''}`} onClick={() => go({ name: 'library' })}>{on('library') && sel}<IconLibrary />Library</button>
         <button className={`sbitem${on('browser') ? ' on' : ''}`} onClick={() => go({ name: 'browser' })}>{on('browser') && sel}<IconBrowser />Browser{web.tabs.some((t) => t.busy) && <i className="livedot" title="An agent is using the browser" />}</button>
@@ -387,10 +397,11 @@ export function App() {
         {view.name === 'free' && <FreeModels go={go} say={say} />}
         {view.name === 'flows' && <Flows key={view.edit ?? view.template ?? 'list'} edit={view.edit} template={view.template} go={go} say={say} workspace={workspace || env.cwd} />}
         {view.name === 'pool' && <Pool go={go} say={say} />}
+        {view.name === 'stacks' && <Stacks go={go} say={say} />}
         {view.name === 'waiting' && <WaitingPage go={go} access={access} />}
         {view.name === 'savings' && <Savings go={go} />}
         {view.name === 'library' && <Library go={go} say={say} />}
-        {view.name === 'workshop' && <Workshop go={go} say={say} />}
+        {view.name === 'workshop' && <Workshop key={view.idea ?? ''} go={go} say={say} idea={view.idea} />}
         {view.name === 'browser' && <Browser say={say} covered={palette} />}
         {view.name === 'settings' && <Settings edit={view.edit} theme={theme} setTheme={setTheme} mode={mode} setMode={setMode} custom={custom} tune={tune} setTune={setTune} keepTheme={keepTheme} dropTheme={dropTheme} themeWithAgent={themeWithAgent} ascii={ascii} setAscii={setAscii} reach={reach} setReach={setReach} look={look} setLook={setLook} say={say} restart={() => flow(() => { keep('ready', false); setReady(false) })} />}
         </Guard>
@@ -399,6 +410,7 @@ export function App() {
       <Notices />
       {ctx && <RoomContext key={ctx.room.id + ctx.x + ctx.y} {...ctx} close={() => setCtx(null)} say={say} />}
       {importing && <ImportSheet close={() => setImporting(false)} open={(id) => go({ name: 'room', id })} say={say} />}
+      {signing && <SignInSheet agent={signing.agent} close={() => setSigning(null)} />}
       {report && <ReportSheet open={report} close={() => setReport(null)} say={say} />}
       {palette && <Palette commands={commands} close={() => openPalette(false)} openHit={openHit} anchor={searchButton} />}
       {toast && (

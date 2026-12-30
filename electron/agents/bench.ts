@@ -109,13 +109,18 @@ function search(root: string, query: string, path: string) {
   }
   if (statSync(top).isDirectory()) walk(top)
   else return read(root, path, 1, 0).split('\n').flatMap((l, i) => (l.toLowerCase().includes(needle) ? [`${path}:${i + 1}: ${l.trim().slice(0, 200)}`] : [])).slice(0, HITS_MAX).join('\n') || 'No matches.'
-  return hits.length ? hits.join('\n') + (hits.length >= HITS_MAX ? `\n(First ${HITS_MAX} matches. Narrow the search or the path.)` : '') : 'No matches.'
+  return hits.length ? hits.join('\n') + (hits.length >= HITS_MAX ? `\n(First ${HITS_MAX} matches. Narrow the search or the path.)` : '') : files > 5000 ? 'No matches in the first 5000 files. Give a path to search further.' : 'No matches.'
 }
 
 // One exact replacement. A model that copies the text slightly wrong is told so and reads again,
 // instead of the file changing somewhere it did not mean.
 export function replace(text: string, find: string, to: string, all: boolean) {
   if (!find) throw new Error('edit_file needs the exact text to replace in "find".')
+  // Models write \n whatever the file uses, so on a Windows file the edit follows the file.
+  if (text.includes('\r\n') && !text.includes(find)) {
+    find = find.replace(/\r?\n/g, '\r\n')
+    to = to.replace(/\r?\n/g, '\r\n')
+  }
   const n = text.split(find).length - 1
   if (!n) {
     // Models often drop or add trailing spaces and blank edges; one more try without them.

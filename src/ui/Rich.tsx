@@ -1,10 +1,13 @@
-import { Fragment, memo, useEffect, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useState, type ReactNode } from 'react'
 import { ThemeOffer } from './ThemeOffer'
 import { foldChecklists, same, sincePlan, type Step } from '../../shared/plan'
 import { steady } from '../../shared/stream'
 import { PlanCard } from './Plan'
 import { highlight } from '../lib/highlight'
 import { IconCheck, IconCopy } from './icons'
+
+// The steps of the room's finished plans, whose lists in the chat are drawn as done.
+export const Finished = createContext<Step[]>([])
 
 // Code, bold, emphasis, web links, links to files on disk (shown as the file name) and bare URLs.
 // Emphasis needs a word on both sides of its stars, so 2 * 3 * 4, *.ts and src/*.ts stay as they are.
@@ -142,6 +145,7 @@ export function Inline({ text }: { text: string }) {
 // caret: the text is still being written. flowing: this row showed the turn while it ran, so a
 // plan it drew is still on its way to the panel after the turn has ended.
 export const Rich = memo(function Rich({ text, caret = false, flowing = caret, prior, plan }: { text: string; caret?: boolean; flowing?: boolean; prior?: Pick<Step, 'text' | 'done'>[]; plan?: Pick<Step, 'text'>[] }) {
+  const past = useContext(Finished)
   const list = blocks(caret ? steady(text) : text, prior, caret)
   return (
     <div className="rich">
@@ -177,7 +181,8 @@ export const Rich = memo(function Rich({ text, caret = false, flowing = caret, p
             if (b.items.every((it) => it.check !== undefined) && (b.items.length > 1 || (caret && i === list.length - 1 && !b.items[0].check))) {
               const isPlan = !!plan?.length && b.items.every((it) => plan.some((s) => same(s.text, it.text)))
               if (isPlan && !flowing) return null
-              return <PlanCard key={i} items={b.items} live={flowing} writing={caret} plan={isPlan} render={inline} />
+              const over = !flowing && b.items.every((it) => past.some((s) => same(s.text, it.text)))
+              return <PlanCard key={i} items={over ? b.items.map((it) => ({ ...it, check: true })) : b.items} live={flowing} writing={caret} plan={isPlan} render={inline} />
             }
             const Tag = b.ordered ? 'ol' : 'ul'
             return (

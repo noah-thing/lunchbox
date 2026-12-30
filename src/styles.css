@@ -260,6 +260,7 @@ textarea:focus-visible,input:focus-visible,[role=dialog]:focus{outline:0}
 .decide{display:flex;flex-direction:column;gap:6px;padding:14px 16px;border-radius:12px;background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
 .decide p{font-size:14px}
 .decide .row{margin-top:6px}
+.decide p.quiet{font-size:12.5px;line-height:1.55;color:var(--dim)}
 .needs{display:inline-flex;align-items:center;gap:6px;font:11px var(--mono);color:var(--warn)}
 .decide.settled .needs{color:var(--faint)}
 
@@ -504,6 +505,8 @@ label.field{display:flex;flex-direction:column;gap:6px;max-width:440px}
 .agroup h2 span{font-size:12px;font-weight:400;color:var(--faint)}
 .group{display:flex;flex-direction:column;gap:12px}
 .group h2 .btn{margin-left:auto}
+/* Each section rises in as a layer of its own, so a menu opened in one must lift the whole of it. */
+.group:has(.menu){z-index:30}
 .settings{border-radius:12px;box-shadow:inset 0 0 0 1px var(--line)}
 .setting{display:flex;align-items:center;gap:16px;padding:16px 20px;border-top:1px solid var(--line)}
 .setting:first-child{border:0}
@@ -733,7 +736,7 @@ label.field{display:flex;flex-direction:column;gap:6px;max-width:440px}
 .newmeta{display:flex;align-items:center;gap:6px}
 .newmeta>*{flex:none}
 .newmeta>.foldermenu{flex:0 1 auto;min-width:0}
-.foldermenu .pill{max-width:100%}
+.foldermenu .pill{max-width:100%;overflow:hidden;white-space:nowrap}
 .foldermenu .pill>.mono{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .packmenu .pill{height:28px;padding:0 8px 0 12px;gap:4px;border-radius:14px;box-shadow:inset 0 0 0 1px var(--line)}
 .packmenu .pilltext{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1099,6 +1102,9 @@ html[data-platform=win32] .ntoasts,html[data-platform=win32] .nbanner{top:60px}
 
 /* In the panel. */
 .planside h2 small{font-feature-settings:"tnum"}
+.planclear{margin:-6px 0 -6px auto;opacity:0;transition:opacity 140ms var(--out)}
+.planside:hover .planclear,.planclear:focus-visible{opacity:1}
+@media (hover:none){.planclear{opacity:1}}
 .planside .planrow{font-size:12.5px;line-height:18px;padding:4px 0}
 .planside .planbox{width:14px;height:14px;margin-top:2px}
 .planside.arriving{animation:planglow 1400ms var(--out) both}
@@ -1135,3 +1141,10 @@ html[data-platform=win32] .ntoasts,html[data-platform=win32] .nbanner{top:60px}
 .npoints li{display:flex;gap:10px;font-size:13.5px;line-height:1.45;color:var(--ink)}
 .npoints svg{flex:none;width:14px;height:14px;margin-top:2px;color:var(--focus,var(--ink));opacity:.85}
 .nfoot{font-size:12px;color:var(--faint)}
+.accountset{margin:4px 4px 2px;padding:10px 6px 4px;border-top:1px solid var(--line)}
+.acctseg{display:flex;width:100%;margin-top:6px}
+.acctseg button{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.acctseg button.out:not(.on){color:var(--faint)}
+.who .seattag{font:11px var(--mono);color:var(--faint)}
+.exchange .asked.clamped{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:normal}
+.exchange .asktoggle{align-self:flex-start;margin-top:-4px}

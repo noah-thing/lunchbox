@@ -52,12 +52,29 @@ export function plansBefore(events: Event[]): Map<string, Step[]> {
   return out
 }
 
+// The steps of plans that were finished and have left the panel, so the chat can show their lists
+// as done instead of the way they were first written.
+export function finished(events: Event[]): Step[] {
+  const out: Step[] = []
+  let steps: Step[] = []
+  for (const e of events) {
+    const next = advance(steps, e, [])
+    if (!next.length) out.push(...steps)
+    steps = next
+  }
+  return out
+}
+
 // One event's effect on the plan. Returns a new list and never changes the one it was given.
 function advance(steps: Step[], e: Event, crew: { id: string; short: string }[]): Step[] {
+  // A finished plan leaves when the person writes again.
+  if (e.kind === 'you') return steps.length && steps.every((s) => s.done) ? [] : steps
   if (e.kind !== 'say' && e.kind !== 'hands') return steps
   const who = e.kind === 'say' ? e.who : e.to
-  const items = checklists((e.kind === 'say' ? e.text : e.answer) ?? '')
-  if (!items.length) return steps
+  return checklists((e.kind === 'say' ? e.text : e.answer) ?? '').reduce((now, items) => apply(now, items, who, crew), steps)
+}
+
+function apply(steps: Step[], items: Item[], who: string, crew: { id: string; short: string }[]): Step[] {
   if (whole(items)) {
     const before = new Map(steps.map((s) => [key(s.text), s]))
     return items.map((i) => {
@@ -99,10 +116,11 @@ type Item = { text: string; check?: boolean }
 // A whole plan rather than a few ticks: three steps or more, or at least two still open.
 const whole = (items: Item[]) => items.length >= 3 || items.filter((i) => !i.check).length >= 2
 
-// The checklist of one message: repeated copies of a list fold into one, the way the message shows
+// The checklists of one message: repeated copies of a list fold into one, the way the message shows
 // them, and when a message holds different lists the last whole one is the plan, as across messages.
+// Steps ticked one by one between paragraphs are lists of their own, and every one of them counts.
 // Blank lines do not end a list; any other line does.
-function checklists(text: string): Item[] {
+function checklists(text: string): Item[][] {
   const lists: Item[][] = []
   let open = false
   for (const line of text.split('\n')) {
@@ -118,7 +136,8 @@ function checklists(text: string): Item[] {
     } else if (line.trim()) open = false
   }
   const folded = foldChecklists(lists, (l) => l)
-  return folded.filter(whole).pop() ?? folded.pop() ?? []
+  const last = folded.filter(whole).pop()
+  return folded.filter((l) => l === last || !whole(l))
 }
 
 // Agents post their checklist again as they work, with more steps ticked. Within one message the

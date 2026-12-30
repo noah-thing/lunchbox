@@ -151,12 +151,12 @@ export function Find({ box, close, moving }: { box: RefObject<HTMLDivElement | n
   }, [])
 
   return (
-    <div className="find" role="search">
+    <div className="find" role="search" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close() } }}>
       <input ref={input} value={q} autoFocus spellCheck={false} placeholder="Find in this room" aria-label="Find in this room"
         onChange={(e) => setQ(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close() }
-          else if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey) ? -1 : 1) }
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); step(e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey) ? -1 : 1) }
         }} />
       <span className="count" aria-live="polite">{q.trim() ? (n ? `${at + 1} of ${n}` : 'No matches') : ''}</span>
       <button type="button" className="iconbtn up" disabled={!n} onClick={() => step(-1)} aria-label="Previous match" title="Previous (Shift Enter)"><IconDown /></button>

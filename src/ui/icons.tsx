@@ -27,6 +27,8 @@ export const IconClose = () => <svg {...P}><path d="M4 4l8 8M12 4l-8 8" /></svg>
 export const IconPlay = () => <svg {...P}><path d="M5 3.5v9l7-4.5z" /></svg>
 export const IconFlows = () => <svg {...P}><circle cx="4" cy="4" r="1.5" /><circle cx="12" cy="8" r="1.5" /><circle cx="4" cy="12" r="1.5" /><path d="M5.5 4h2.5c1.5 0 2 1 2.3 2.6M5.5 12h2.5c1.5 0 2-1 2.3-2.6" /></svg>
 export const IconPool = () => <svg {...P}><path d="M2.5 13.5h11" /><rect x="3.5" y="8" width="2" height="3.5" /><rect x="7" y="5" width="2" height="6.5" /><rect x="10.5" y="2.5" width="2" height="9" /></svg>
+// Three cards in a stack, each an account behind the same agent.
+export const IconStack = () => <svg {...P}><rect x="2.5" y="7" width="11" height="6.5" rx="1.5" /><path d="M4 4.75h8M5.5 2.5h5" /></svg>
 // Three stacked coins, the top one a reused copy of the one below.
 export const IconSave = () => <svg {...P}><ellipse cx="8" cy="4.5" rx="5" ry="2" /><path d="M3 4.5v3.5c0 1.1 2.24 2 5 2s5-.9 5-2V4.5M3 8v3.5c0 1.1 2.24 2 5 2s5-.9 5-2V8" /></svg>
 export const IconLibrary = () => <svg {...P}><rect x="2.5" y="2.5" width="3" height="11" rx=".75" /><rect x="6.5" y="2.5" width="3" height="11" rx=".75" /><path d="M10.6 3.2l2.6-.7 2 10.5-2.6.7z" transform="translate(-1.6 .3)" /></svg>

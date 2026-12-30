@@ -54,22 +54,28 @@ export class Remote {
 
   async start() {
     this.stop()
+    const round = this.round
     if (!this.conf.on || !this.token) return this.changed()
     try {
       const me = await this.api<{ username: string }>('getMe')
+      if (round !== this.round) return
       this.bot = me.username
       this.error = ''
     } catch (e) {
+      if (round !== this.round) return
       this.error = (e as Error).message
+      // Offline when Lunchbox opened, most likely. A wrong token stays wrong.
+      if (!/unauthorized|not found/i.test(this.error)) setTimeout(() => { if (round === this.round) void this.start() }, 15000).unref?.()
       return this.changed()
     }
     this.running = true
     this.offset = this.saved()
     this.changed()
-    this.loop(++this.round)
+    this.loop(round)
   }
 
   stop() {
+    this.round++
     this.running = false
     this.abort?.abort()
     this.abort = null

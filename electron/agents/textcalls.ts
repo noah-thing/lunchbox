@@ -88,13 +88,17 @@ export function readCall(text: string, specs: Spec[]): { call?: TextCall; before
   const json = wrapped?.[1] ?? (whole.startsWith('{') && whole.endsWith('}') && /"(name|tool)"\s*:/.test(whole) ? whole : '')
   if (json) {
     const before = wrapped ? text.slice(0, wrapped.index).trim() : ''
+    // A package.json shown as an example has a name too. Without arguments it was never a call.
+    const meant = /<tool_call>|```tool_c/.test(wrapped?.[0] ?? '') || /"(arguments|args|parameters|input)"\s*:/.test(json)
     let parsed: unknown
-    try { parsed = JSON.parse(json) } catch { return { before, error: 'That tool call was not valid JSON. Use the tag form shown in the instructions instead, with values written as plain text.' } }
+    try { parsed = JSON.parse(json) } catch { if (!meant) return { before: text }; return { before, error: 'That tool call was not valid JSON. Use the tag form shown in the instructions instead, with values written as plain text.' } }
     const o = parsed as { tool?: string; say?: string }
     // The shape asked for when a reply is constrained: no tool means the words are the answer.
     if (o && (o.tool === 'none' || o.tool === '') && typeof o.say === 'string') return { before: o.say.trim() }
     const call = fromJson(parsed)
+    if (!call && !meant) return { before: text }
     if (!call) return { before, error: 'That tool call had no tool name. Use the tag form shown in the instructions.' }
+    if (!names.includes(call.name) && !meant) return { before: text }
     if (!names.includes(call.name)) return { before, error: `There is no tool called ${call.name}. The tools are: ${names.join(', ')}.` }
     return { call, before: [before, typeof o?.say === 'string' ? o.say.trim() : ''].filter(Boolean).join('\n\n') }
   }

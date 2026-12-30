@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Stands in for the claude, grok and codex binaries in the engine test. It prints the same
 // stream formats the real CLIs do and records each call so the test can check the arguments.
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename } from 'node:path'
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 
 const name = basename(process.argv[1]).replace(/\.(cmd|mjs)$/, '')
 const args = process.argv.slice(2)
@@ -10,8 +10,67 @@ if (args[0] === '--version') {
   console.log(`${name} 1.0.0`)
   process.exit(0)
 }
-// Antigravity lists its models as an id, a tab and a name, and streams its own event shapes.
-if (name === 'agy') {
+// FAKE_LOGIN=<folder>: signed out, in the words each tool uses, until its own sign in has run. An
+// account in a folder of its own signs in there.
+const proof = process.env.FAKE_LOGIN && join(process.env[{ claude: 'CLAUDE_CONFIG_DIR', grok: 'GROK_HOME' }[name] ?? 'CODEX_HOME'] ?? process.env.FAKE_LOGIN, `${name}-signed-in`)
+const locked = proof && !existsSync(proof)
+if (proof && name === 'claude' && args[0] === 'auth' && args[1] === 'login') {
+  console.log('Opening browser to sign in…\nIf the browser didn’t open, visit: https://claude.example/oauth/authorize?code=true\n\nPaste code here if prompted >')
+  await new Promise((done) => setTimeout(done, Number(process.env.FAKE_LOGIN_WAIT) || 200))
+  if (existsSync(join(process.env.FAKE_LOGIN, 'refuse'))) { console.error('Login failed: the sign in was refused'); process.exit(1) }
+  writeFileSync(proof, '')
+  process.exit(0)
+}
+if (proof && name === 'grok' && args[0] === 'login') {
+  console.log('Open https://grok.example/oauth and enter the code it shows:')
+  const code = await new Promise((done) => process.stdin.once('data', (b) => done(String(b).trim())))
+  if (code !== 'good-code') { console.error('Login failed: that code is not valid'); process.exit(1) }
+  writeFileSync(proof, '')
+  process.exit(0)
+}
+if (proof && name === 'grok' && args[0] === 'models') {
+  console.log(locked ? 'You are not authenticated.' : 'grok-build')
+  process.exit(0)
+}
+if (proof && name === 'codex' && args[0] === 'login' && !args[1]) {
+  console.log('Starting local login server on http://localhost:1455.\nIf your browser did not open, navigate to this URL to authenticate:\n\nhttps://auth.example/oauth/authorize?id=1')
+  await new Promise((done) => setTimeout(done, 200))
+  writeFileSync(proof, '')
+  process.exit(0)
+}
+if (locked && args[0] === (name === 'codex' ? 'login' : 'auth')) {
+  console.log(name === 'codex' ? 'Not logged in' : JSON.stringify({ loggedIn: false, authMethod: 'none' }))
+  process.exit(1)
+}
+if (locked) {
+  const out = (o) => process.stdout.write(JSON.stringify(o) + '\n')
+  if (name === 'claude') {
+    const text = 'Not logged in · Please run /login'
+    out({ type: 'system', subtype: 'init', session_id: 'locked', model: 'claude-opus-5-6' })
+    out({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text }] }, error: 'authentication_failed' })
+    out({ type: 'result', subtype: 'success', is_error: true, result: text, usage: {} })
+  } else {
+    out({ type: 'thread.started', thread_id: 'locked' })
+    out({ type: 'turn.started' })
+    for (let n = 1; n <= 5; n++) out({ type: 'error', message: `Reconnecting... ${n}/5 (unexpected status 401 Unauthorized: Missing bearer or basic authentication in header)` })
+    out({ type: 'turn.failed', error: { message: 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header' } })
+  }
+  process.exit(1)
+}
+// Who is signed in, as each tool reports it, so stacked accounts read as real ones.
+if (name === 'codex' && args[0] === 'login' && args[1] === 'status') {
+  console.log('Logged in using ChatGPT')
+  process.exit(0)
+}
+if (name === 'claude' && args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({ loggedIn: true, email: process.env.CLAUDE_CONFIG_DIR ? 'work@example.com' : process.env.FAKE_WHO ?? 'me@example.com', subscriptionType: 'max' }))
+  process.exit(0)
+}
+// Antigravity runs as an ACP server; the stand-in for that lives in its own file.
+if (name === 'agy' && args[0] === 'acp') {
+  await import('./fake-agy-acp.mjs')
+  await new Promise(() => {})
+} else if (name === 'agy') {
   if (args[0] === 'models') {
     console.log('Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)')
     process.exit(0)
@@ -37,7 +96,7 @@ if (args.includes('--prompt-file')) input = readFileSync(file, 'utf8')
 else {
   try { input = readFileSync(0, 'utf8') } catch {}
 }
-if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, input }) + '\n')
+if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, input, home: process.env.CODEX_HOME }) + '\n')
 const pause = Number(process.env.FAKE_DELAY ?? 0)
 const sleep = (ms) => ms && Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 const say = (o) => { process.stdout.write(JSON.stringify(o) + '\n'); sleep(pause) }
@@ -269,6 +328,14 @@ if (shell && name !== 'codex') {
   const text = refused ? 'I could not run that.' : `Ran it, exit ${code}.`
   say({ type: 'assistant', message: { content: [{ type: 'text', text }] } })
   say({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: `${name}-session`, total_cost_usd: 0.01, usage: { input_tokens: 100, output_tokens: 20 } })
+  process.exit(0)
+}
+
+// FAKE_CODEX_HOME: the stacked account in that folder has allowance left; every other is at its limit.
+if (name === 'codex' && process.env.FAKE_CODEX_HOME && process.env.CODEX_HOME === process.env.FAKE_CODEX_HOME) {
+  say({ type: 'thread.started', thread_id: 'thread-work' })
+  say({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Done on the second account.' } })
+  say({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } })
   process.exit(0)
 }
 

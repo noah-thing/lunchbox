@@ -106,13 +106,13 @@ irm https://raw.githubusercontent.com/noah-thing/lunchbox-releases/main/install.
 
 You can also download the dmg, the Windows installer, the deb or the AppImage from [Releases](https://github.com/noah-thing/lunchbox-releases/releases/latest). After the first install, Lunchbox updates itself.
 
-**2. Have at least one agent.** Lunchbox finds the ones you have on first launch.
+**2. Have at least one agent.** Lunchbox finds the ones you have on first launch. If one is not signed in, press Sign in beside it or type `/login` in the message box, and your browser opens. You can also sign in from a terminal:
 
 | Agent | Install | Sign in |
 | --- | --- | --- |
-| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude` |
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude auth login` |
 | Codex | `npm install -g @openai/codex` | `codex login` |
-| Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | A Gemini API key, on the Agents page |
+| Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy login`, or a Gemini API key |
 | Grok Build | [x.ai/cli](https://x.ai/cli) | `grok login` |
 | Local models | [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or `llama-server` | none |
 | API keys | Anthropic, OpenAI, xAI, Google, OpenRouter and more | Agents page in the app |
@@ -147,9 +147,10 @@ You choose the mode for each message in the composer.
 
 Lunchbox blocks a few commands in all four modes, such as `rm -rf ~`. You can read the rules in [`electron/policy.ts`](electron/policy.ts) and their tests in `scripts/test-policy.mjs`.
 
-### Pool, Savings, Packs and Flows
+### Pool, Stacks, Savings, Packs and Flows
 
 - **Pool** adds up your plans and keys: what is left in each five hour and weekly window, when it resets, and which agent your picks rate highest for each kind of work.
+- **Stacks** puts more than one of your accounts or API keys behind an agent. A room stays on the account its session lives on, and you can keep an account to chosen folders, so work and personal stay apart. Each provider's own terms still apply to every account.
 - **Savings** shows what Lunchbox saved and what your agents' own prompt caching saved, per agent and per room. The two are counted apart.
 - **Packs** give a room instructions for one kind of work, such as software, research, SEO or writing. [docs/packs.md](docs/packs.md) shows how to write your own.
 - **Flows** run a few steps on a schedule, each in a room of its own.
@@ -162,9 +163,9 @@ Lunchbox keeps its data on your computer.
 | --- | --- |
 | Rooms, settings and usage | `~/Library/Application Support/Lunchbox` on macOS, `%APPDATA%\Lunchbox` on Windows, `~/.config/Lunchbox` on Linux |
 | API keys | The system keychain |
-| Agent logins | With each tool, untouched |
+| Agent logins | With each tool, untouched. Accounts you add in Stacks sign in through the tool as well, each in a folder of its own beside your settings |
 
-Each room is one `.jsonl` file you can open in any editor. To show plan limits, Lunchbox reads them with the login each tool already has and sends that login only to the company that issued it. Settings has a switch to turn this off.
+Each room is one `.jsonl` file you can open in any editor. To show plan limits, Lunchbox reads Claude's from Claude Code's own turns, and the others with the login each tool already has, which it sends only to the company that issued it. Settings has a switch to turn this off.
 
 ## Development
 

@@ -195,15 +195,28 @@ export class Snapshots {
     if (!undo) throw new Error('Could not record the folder before rewinding, so nothing was changed.')
     return this.serial(workspace, async () => {
       const git = await this.runner(workspace)
-      const added = (await git(['diff', '--name-only', '--diff-filter=A', ref, undo.ref])).split('\n').filter(Boolean)
+      const list = async (args: string[]) => (await git(args)).split('\0').filter(Boolean)
+      // A file that grew past MAX_FILE is not in the checkpoint just taken, so putting the old one
+      // back would lose it for good. It stays as it is.
+      const kept: string[] = []
+      for (const f of await list(['diff', '--name-only', '--no-renames', '-z', ref])) {
+        const size = await stat(join(workspace, f)).then((s) => (s.isFile() ? s.size : 0), () => 0)
+        if (size > MAX_FILE) kept.push(f)
+      }
+      // Without --no-renames a renamed file is not counted as new, and both names would be left.
+      const added = (await list(['diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', ref, undo.ref])).filter((f) => !kept.includes(f))
       const root = resolve(workspace) + sep
       for (const f of added) {
         const abs = resolve(workspace, f)
         if (abs.startsWith(root)) rmSync(abs, { force: true })
       }
-      if ((await git(['ls-tree', '--name-only', ref])).trim()) await git(['checkout', ref, '--', '.'])
+      if ((await git(['ls-tree', '--name-only', ref])).trim()) {
+        const specs = join(this.repo(workspace), 'lunchbox-pathspec')
+        writeFileSync(specs, ['.', ...kept.map((p) => `:(exclude,literal)${p}`)].join('\0') + '\0')
+        await git(['checkout', ref, `--pathspec-from-file=${specs}`, '--pathspec-file-nul'])
+      }
       await git(['reset', '-q', undo.ref])
-      return { undo: undo.ref, removed: added.length }
+      return { undo: undo.ref, removed: added.length, kept }
     })
   }
 }

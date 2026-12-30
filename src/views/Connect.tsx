@@ -99,7 +99,7 @@ export function ConnectorSheet({ edit, close, say }: { edit?: Connector; close: 
 
   const saving = useRef(false)
   const ready = c.name.trim() && (c.kind === 'cli' ? (c.command ?? '').trim() : /^https?:\/\/.+/.test(c.base ?? ''))
-  const test = async () => { setBusy(true); setCheck(await desk.call('connector:test', c, key, hdrs).catch((e: unknown) => ({ ok: false, note: reason(e) }))); setBusy(false) }
+  const test = async () => { setBusy(true); setCheck(await desk.call('connector:test', c, key, edit && !hdrsTouched ? undefined : hdrs).catch((e: unknown) => ({ ok: false, note: reason(e) }))); setBusy(false) }
   const save = async () => {
     const taken = new Set((settings.connectors ?? []).map((x) => x.id))
     let id = c.id || `my-${slug(c.name)}`

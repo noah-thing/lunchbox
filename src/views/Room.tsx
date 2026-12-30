@@ -1,21 +1,22 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { cash, savedIn, savedLine } from '../lib/saved'
 import type { Act, AgentInfo, Event, Live, LiveRun, LiveTurn, RoomMeta, Verdict } from '../../shared/types'
-import { wallWhy } from '../../shared/wall'
+import { signedOut, wallWhy } from '../../shared/wall'
+import { openSignIn, SignIn, useLogin } from '../ui/SignIn'
 import { clean } from '../../shared/clean'
-import { plan, planOn, plansBefore, type Step } from '../../shared/plan'
+import { finished, plan, planOn, plansBefore, type Step } from '../../shared/plan'
 import { searchOf, stepOf, type Search } from '../../shared/steps'
 import { cut } from '../../shared/weave'
 import { glide, reflow, reflowing, type Glide } from '../lib/glide'
 import { Loader, Mark, Meter, still, Sure, Thumb } from '../ui/bits'
 import { Field, type Scene } from '../ui/Field'
 import { Menu } from '../ui/Access'
-import { Inline, Rich } from '../ui/Rich'
+import { Finished, Inline, Rich } from '../ui/Rich'
 import { Bar, handingOver, onHanded, planDrawing, PlanRow } from '../ui/Plan'
 import { roomCard } from '../ui/roomcard'
 import { openReport } from '../lib/report'
-import { IconBranches, IconCheck, IconChevron, IconDown, IconClock, IconCopy, IconDiff, IconFolder, IconFork, IconMore, IconPanel, IconPhone, IconPin, IconReview, IconRewind, IconSplit, IconGlobe, IconX } from '../ui/icons'
-import { agentOf, clock, desk, KIND_LABEL, mod, money, reason, short, tail, tokens, unavailable, useApp, type Access } from '../lib/desk'
+import { IconBranches, IconCheck, IconChevron, IconDown, IconClock, IconCopy, IconDiff, IconFolder, IconFork, IconMore, IconPanel, IconPhone, IconPin, IconReview, IconRewind, IconSplit, IconGlobe, IconX, IconClose } from '../ui/icons'
+import { agentOf, clock, desk, KIND_LABEL, machine, mod, money, reason, short, tail, tokens, unavailable, useApp, type Access } from '../lib/desk'
 import { Changes } from './Changes'
 import { Composer } from './Composer'
 import { Find } from './Find'
@@ -40,6 +41,7 @@ type Actions = {
   review(ev: string): void
   ask(text: string): void
   takeBack(queued: string): void
+  again(wall: string): void
 }
 
 const remembered = (key: string, fallback: boolean) => {
@@ -125,7 +127,8 @@ export function RoomView({ id, access, setAccess, open, focus, say }: {
   const stopped = useRef(0)
   function stop() {
     stopped.current = performance.now()
-    setStopping(true)
+    // Only a turn ending puts the button back, so stopping a command of the person's own does not hide it.
+    if (turning) setStopping(true)
     desk.call('room:stop', id)
   }
 
@@ -204,6 +207,7 @@ export function RoomView({ id, access, setAccess, open, focus, say }: {
     },
     review: (ev) => setReview(ev),
     takeBack: (queued) => desk.call('room:takeback', id, queued),
+    again: (wall) => desk.call('room:again', id, wall, access),
   }
   const reviewed = review ? events.find((e) => e.id === review) : undefined
   const send = (text: string, files?: string[]) => desk.call('room:send', id, text, access, arena, files)
@@ -279,7 +283,7 @@ function Title({ name, rename }: { name: string; rename: (n: string) => void }) 
   }
   return (
     <input className="titleedit" autoFocus value={value} onChange={(e) => setValue(e.target.value)} onBlur={() => done(true)}
-      onKeyDown={(e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') { e.preventDefault(); done(false) } }} />
+      onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) done(true); if (e.key === 'Escape') { e.preventDefault(); done(false) } }} />
   )
 }
 
@@ -448,9 +452,12 @@ function Transcript({ events, live, agents, actions, focus, empty }: { events: E
   }, [focus, events.length > 0])
 
   const chosen = useMemo(() => new Map(events.flatMap((e) => (e.kind === 'chose' ? [[e.ref, e.label] as const] : []))), [events])
+  const locked = useMemo(() => lockedOut(events), [events])
+  const idle = useMemo(() => handedToNobody(events), [events])
   const picks = useMemo(() => new Map(events.flatMap((e) => (e.kind === 'pick' ? [[e.arena, e.who] as const] : []))), [events])
   const priors = useMemo(() => plansBefore(events), [events])
   const current = useMemo(() => plan(events), [events])
+  const past = useSame(useMemo(() => finished(events), [events]))
   // Every live update makes a new list; rows only draw again when a step in it has changed.
   const going = useSame(useMemo(() => planOn(current, liveEvents(live ?? undefined)), [current, live]))
   const turns = live?.turns ?? []
@@ -474,7 +481,7 @@ function Transcript({ events, live, agents, actions, focus, empty }: { events: E
   const shared = { agents, actions, plan: going }
   const row = (e: Event, still: boolean) => {
     if (e.kind === 'hands') return <Hands key={turnOf(e) ?? e.id} e={e} prior={priors.get(e.id)} {...shared} />
-    return <Settled.Provider key={e.id} value={still}><Row e={e} agents={agents} actions={actions} chosen={chosen} /></Settled.Provider>
+    return <Settled.Provider key={e.id} value={still}><Row e={e} agents={agents} actions={actions} chosen={chosen} locked={locked.get(e.id)} idle={idle.has(e.id)} busy={!!live?.turns.length} /></Settled.Provider>
   }
   const lead = (t: LiveTurn) => (live!.active === t.who ? live!.doing : '')
   // A turn drawn around the help it called for: its opening, each piece of help with the text
@@ -547,6 +554,7 @@ function Transcript({ events, live, agents, actions, focus, empty }: { events: E
   )
 
   return (
+    <Finished.Provider value={past}>
     <div className="transwrap" ref={wrap}>
     {finding && <Find box={box} close={() => setFinding(false)} moving={() => { stick.current = false }} />}
     <Quote wrap={wrap} />
@@ -574,6 +582,7 @@ function Transcript({ events, live, agents, actions, focus, empty }: { events: E
     <ToLatest on={away} who={working && live?.active ? agentOf(live.active, agents) : undefined} doing={working ? live?.doing || 'Follow the work' : 'Latest'}
       go={() => { const el = box.current!; stick.current = true; setAway(false); el.scrollTo({ top: el.scrollHeight, behavior: still() ? 'auto' : 'smooth' }) }} />
     </div>
+    </Finished.Provider>
   )
 }
 
@@ -614,11 +623,67 @@ function Ev({ mark, grouped = false, className = '', id, still = false, who, chi
   )
 }
 
-function wallText(e: Extract<Event, { kind: 'wall' }>, agents: AgentInfo[]) {
+function wallText(e: Extract<Event, { kind: 'wall' }>, agents: AgentInfo[], idle = false) {
   const from = agentOf(e.from, agents).short
-  const why = wallWhy(from, e.reason)
+  // Within a stack the agent stays and only the account changes.
+  if (e.seats) return `${wallWhy(`${from} on ${e.seats[0]}`, e.reason, e.from).replace('in Agents', 'in Stacks')}. ${from} carried on with ${e.seats[1]} and the same memory.${e.until && e.until > Date.now() ? ` ${e.seats[0]} is back at ${clock(e.until)}.` : ''}`
+  const why = wallWhy(from, e.reason, e.from)
+  if (idle) return `${why}.`
   const next = e.to ? `${agentOf(e.to, agents).short} took over with the same memory.` : e.arena ? 'The others answered without it.' : 'Nobody else in the crew could take over.'
   return `${why}. ${next}${e.until && e.until > Date.now() ? ` Back at ${clock(e.until)}.` : ''}`
+}
+
+// The walls whose next in line turned out to be signed out as well, so nobody took over there.
+function handedToNobody(events: Event[]) {
+  const idle = new Set<string>()
+  let last: Extract<Event, { kind: 'wall' }> | undefined
+  for (const e of events) {
+    if (e.kind === 'wall' && !e.seats) {
+      if (last?.to === e.from && signedOut(e.from, e.reason)) idle.add(last.id)
+      last = e
+    } else if (e.kind === 'say' || e.kind === 'you') last = undefined
+  }
+  return idle
+}
+
+// The walls where an agent is still waiting for a sign in: the last one each of them hit, with
+// nothing said by it since. answered is whether anyone took the message on after it.
+type Locked = { answered: boolean; first: boolean }
+function lockedOut(events: Event[]) {
+  const open = new Map<string, { id: string; answered: boolean }>()
+  for (const e of events) {
+    if (e.kind === 'wall' && !e.seats && signedOut(e.from, e.reason)) { open.delete(e.from); open.set(e.from, { id: e.id, answered: false }) }
+    else if (e.kind === 'say' && e.text && !e.error) { open.delete(e.who); for (const o of open.values()) o.answered = true }
+    else if (e.kind === 'hands' && e.answer && !e.error) open.delete(e.to)
+  }
+  return new Map([...open.values()].map((o, i): [string, Locked] => [o.id, { answered: o.answered, first: !i }]))
+}
+
+function LockedOut({ e, state, busy, agents, actions }: { e: Extract<Event, { kind: 'wall' }>; state: Locked; busy: boolean; agents: AgentInfo[]; actions: Actions }) {
+  const a = agentOf(e.from, agents)
+  const login = useLogin(e.from)
+  const [sent, setSent] = useState(false)
+  const back = !!login?.signedIn && (login.since ?? 0) > e.at
+  const over = e.to && (state.answered || busy)
+  const again = !state.answered && !busy && !e.arena && !sent && <button className="btn small" onClick={() => { setSent(true); actions.again(e.id) }}>Carry on with {a.short}</button>
+  if (back) return (
+    <Ev id={e.id} mark={<span className="gutdot" />} className="decision">
+      <div className="decide settled">
+        <p>{a.name} is signed in and can take work again.</p>
+        <SignIn agent={e.from} at={e.at} done={again} />
+      </div>
+    </Ev>
+  )
+  return (
+    <Ev id={e.id} mark={<span className={`gutdot${state.answered ? '' : ' warn'}`} />} className="decision">
+      <div className="decide">
+        {!state.answered && <span className="needs">Needs you</span>}
+        <p>{a.name} is not signed in on {machine()}.{over ? ` ${agentOf(e.to!, agents).short} took over with the same memory.` : ''}</p>
+        {state.first && <p className="quiet">Lunchbox runs the {a.name} you have installed, on its own login. Typing /login to the agent does not reach it, so sign in here and your browser opens.</p>}
+        <SignIn agent={e.from} at={e.at} />
+      </div>
+    </Ev>
+  )
 }
 
 // A turn that called for help mid-way is drawn in pieces around it: the head carries the name,
@@ -639,7 +704,7 @@ function Folded({ text }: { text: string }) {
   )
 }
 
-function Row({ e, agents, actions, chosen }: { e: Event; agents: AgentInfo[]; actions: Actions; chosen: Map<string, string> }) {
+function Row({ e, agents, actions, chosen, locked, idle, busy }: { e: Event; agents: AgentInfo[]; actions: Actions; chosen: Map<string, string>; locked?: Locked; idle?: boolean; busy?: boolean }) {
   switch (e.kind) {
     case 'you':
       return (
@@ -665,11 +730,12 @@ function Row({ e, agents, actions, chosen }: { e: Event; agents: AgentInfo[]; ac
       )
     }
     case 'wall':
+      if (locked) return <LockedOut e={e} state={locked} busy={!!busy} agents={agents} actions={actions} />
       return (
         <Ev id={e.id} mark={<span className="gutdot" />} className="note">
-          <span className="switch"><Mark seed={agentOf(e.from, agents).mark} size={12} /><i className="wire" />{e.to && <Mark seed={agentOf(e.to, agents).mark} size={12} />}</span>
-          <span>{wallText(e, agents)}</span>
-          {!/limit|turned off|budget/.test(e.reason) && <button className="reportbtn" onClick={() => openReport({ context: wallText(e, agents) })}>Report this</button>}
+          <span className="switch"><Mark seed={agentOf(e.from, agents).mark} size={12} />{!idle && <i className="wire" />}{e.to && !idle && <Mark seed={agentOf(e.to, agents).mark} size={12} />}</span>
+          <span>{wallText(e, agents, idle)}</span>
+          {!/^(is|hit) |limit/.test(e.reason) && !signedOut(e.from, e.reason) && <button className="reportbtn" onClick={() => openReport({ context: wallText(e, agents) })}>Report this</button>}
         </Ev>
       )
     case 'joined':
@@ -758,9 +824,10 @@ function Turn({ who, e, t, piece, text, grouped, still, doing = '', helper, prio
   const work = useLeaving(t)
   return (
     <Ev id={piece === 'mid' || piece === 'tail' ? undefined : e?.id} mark={<Mark seed={a.mark} size={16} active={!!t} />} grouped={grouped || piece === 'mid'} className={`turn${t ? ' live' : ''}`} still={still} who={a.short}>
-      {!grouped && piece !== 'mid' && <div className="who"><b className="name">{a.short}</b>{e && <span className="when">{clock(e.at)}</span>}</div>}
+      {!grouped && piece !== 'mid' && <div className="who"><b className="name">{a.short}</b>{e?.kind === 'say' && e.seat && <span className="seattag">on {e.seat}</span>}{e && <span className="when">{clock(e.at)}</span>}</div>}
       {raw.trim() && <Rich text={shown} caret={writing} flowing={flowing} prior={prior} plan={plan} />}
-      {!words && e?.error && <div className={`err${e.error === 'Stopped' ? ' soft' : ''}`}>{e.error === 'Stopped' ? 'Stopped' : e.error}{e.error !== 'Stopped' && <button className="reportbtn" onClick={() => openReport({ context: `${a.short}: ${e.error}` })}>Report this</button>}</div>}
+      {!words && e?.error && signedOut(who, e.error) && <div className="err">{a.short} was signed out partway.<button className="reportbtn" onClick={() => openSignIn(who)}>Sign in</button></div>}
+      {!words && e?.error && !signedOut(who, e.error) && <div className={`err${e.error === 'Stopped' ? ' soft' : ''}`}>{e.error === 'Stopped' ? 'Stopped' : e.error}{e.error !== 'Stopped' && <button className="reportbtn" onClick={() => openReport({ context: `${a.short}: ${e.error}` })}>Report this</button>}</div>}
       {!words && <Acts acts={(t ?? e)?.acts ?? []} live={!!t} />}
       {!words && work && <Working t={work} a={a} fallback={doing} waiting={helper} plan={plan} leaving={!t} />}
       {!words && !work && e?.proof?.map((p) => (
@@ -795,7 +862,7 @@ function Hands({ e, t, doing = '', prior, plan, agents, actions }: Shared & { e?
         {e && <span className="when">{clock(e.at)}</span>}
       </div>
       <div className="exchange">
-        <p className="asked">{t ? t.ask : e!.ask}</p>
+        <Asked text={(t ? t.ask : e!.ask) ?? ''} />
         {raw.trim() ? <Got long={!flowing && lengthy(raw)}><Rich text={shown} caret={writing} flowing={flowing} prior={prior} plan={plan} /></Got>
           : e && <div className="got"><span className={cli && !e.error ? 'err soft' : 'err'}>{e.error ?? (cli ? 'What it printed went somewhere else, so there is nothing to show here.' : 'No answer')}</span></div>}
         <Acts acts={(t ?? e)?.acts ?? []} live={!!t} />
@@ -808,6 +875,19 @@ function Hands({ e, t, doing = '', prior, plan, agents, actions }: Shared & { e?
 }
 
 const lengthy = (text: string) => text.length > 900 || text.split('\n').length > 16
+
+// What one agent asked another. A long brief folds to its opening lines, so the answer is what
+// the eye lands on, with the whole request one click away.
+function Asked({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  const long = text.length > 320 || text.split('\n').length > 4
+  return (
+    <>
+      <p className={`asked${long && !open ? ' clamped' : ''}`}>{text}</p>
+      {long && <button type="button" className="unfoldbtn asktoggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show the whole request'}</button>}
+    </>
+  )
+}
 
 // A long answer between agents, read back later, shows its opening and keeps the rest one click
 // away: the main agent's own answer is what the person came for. The row that watched it being
@@ -1191,8 +1271,8 @@ function Arena({ id, done, going, picked, agents, pick }: { id: string; done: Sa
   // show as two columns, which would squeeze the others and wrap their text.
   going = going.filter((t) => !done.some((e) => e.who === t.who))
   const cols = [
-    ...done.map((e) => ({ who: e.who, text: e.text, acts: e.acts, live: false, error: e.error, ms: e.ms, usage: e.usage })),
-    ...going.map((t) => ({ who: t.who, text: t.text, acts: t.acts, live: true, error: undefined, ms: undefined, usage: undefined })),
+    ...done.map((e) => ({ id: e.id as string | undefined, who: e.who, text: e.text, acts: e.acts, live: false, error: e.error, ms: e.ms, usage: e.usage })),
+    ...going.map((t) => ({ id: undefined, who: t.who, text: t.text, acts: t.acts, live: true, error: undefined, ms: undefined, usage: undefined })),
   ]
   // Columns keep the place they started in, whoever finishes first.
   const order = useRef<string[]>([])
@@ -1209,7 +1289,7 @@ function Arena({ id, done, going, picked, agents, pick }: { id: string; done: Sa
         {cols.map((c) => {
           const a = agentOf(c.who, agents)
           return (
-            <div key={c.who + id} className={`arenacol${picked === c.who ? ' picked' : picked ? ' dim' : ''}`}>
+            <div key={c.who + id} data-id={c.id} className={`arenacol${picked === c.who ? ' picked' : picked ? ' dim' : ''}`}>
               <div className="who"><Mark seed={a.mark} size={14} active={c.live} /><b className="name">{a.short}</b><span className="when">{c.ms ? `${(c.ms / 1000).toFixed(1)} s` : ''}</span></div>
               {c.text ? <Rich text={clean(unhanded(c.text))} caret={c.live} /> : c.error ? <div className="err">{c.error}</div> : <div className="busyline"><span className="shimmer">Thinking</span></div>}
               <Acts acts={c.acts} live={c.live} />
@@ -1289,6 +1369,7 @@ function Panel({ meta, events, live, agents }: { meta: RoomMeta; events: Event[]
     lastCable.current = live.cable.at
     cables.current = [...cables.current.slice(-4), { from: live.cable.from, to: live.cable.to, at: performance.now() / 1000 }]
   }
+  const logins = useApp((s) => s.logins)
   const out = (a: AgentInfo) => !!unavailable(a)
   scene.current.sources = crew.map((a, i) => ({ alphabet: a.alphabet, x: (i + 0.5) / crew.length, y: i % 2 ? 0.66 : 0.34, energy: out(a) ? -0.3 : 0.22 }))
   scene.current.active = live.active ? meta.crew.indexOf(live.active) : -1
@@ -1307,13 +1388,16 @@ function Panel({ meta, events, live, agents }: { meta: RoomMeta; events: Event[]
   const caption = waiting ? 'Waiting for you' : live.doing || (events.length ? 'Quiet' : 'Ready when you are')
   const settledSteps = useMemo(() => plan(events, crew), [events, meta.crew.join(), agents])
   const steps = useMemo(() => planOn(settledSteps, liveEvents(live), crew), [settledSteps, live])
+  // A plan an agent left with a step open can be put away; it comes back if the plan changes.
+  const written = steps.map((s) => s.text).join('\n')
+  const [cleared, setCleared] = useState(() => { try { return localStorage.getItem(`lb.planoff.${meta.id}`) ?? '' } catch { return '' } })
 
   return (
     <aside className="panel">
       <div className={`panelhead ${state}`}><i /><span>{caption}</span></div>
       <div className="now"><Field scene={scene} height={132} quiet={0.3} className="nowfield" /></div>
 
-      {steps.length > 0 && <PlanSide steps={steps} live={live} agents={agents} crew={crew} late={performance.now() - born.current > 700} />}
+      {steps.length > 0 && cleared !== written && <PlanSide steps={steps} live={live} agents={agents} crew={crew} late={performance.now() - born.current > 700} clear={() => { setCleared(written); try { localStorage.setItem(`lb.planoff.${meta.id}`, written) } catch {} }} />}
 
       <section>
         <h2>Crew<small>{crew.length}</small></h2>
@@ -1325,7 +1409,7 @@ function Panel({ meta, events, live, agents }: { meta: RoomMeta; events: Event[]
           const working = live.turns.some((t) => t.who === a.id)
           const used = today ? `${tokens(today.input + today.output + today.cached)} tokens today${today.cost ? `, ${money(today.cost)}` : ''}` : ''
           const role = i === 0 ? 'Main' : 'On call'
-          const status = working ? (waiting && live.active === a.id ? 'Waiting for your OK' : i === 0 ? 'Main, working' : 'Working') : why ?? [role, used].filter(Boolean).join(', ')
+          const status = working ? (waiting && live.active === a.id ? 'Waiting for your OK' : i === 0 ? 'Main, working' : 'Working') : why ?? (logins.find((l) => l.agent === a.id)?.signedIn === false ? 'Not signed in' : [role, used].filter(Boolean).join(', '))
           return (
             <div key={a.id} className={`crew${working ? ' on' : ''}${why ? ' spent' : ''}`} title={a.name}>
               <Mark seed={a.mark} size={16} active={working && !waiting} />
@@ -1344,7 +1428,7 @@ function Panel({ meta, events, live, agents }: { meta: RoomMeta; events: Event[]
 
 // The plan, pinned. A new plan waits for its card to land from the chat, then draws row by row;
 // the step being worked on breathes and carries what is happening under it.
-function PlanSide({ steps, live, agents, crew, late }: { steps: Step[]; live: Live; agents: AgentInfo[]; crew: AgentInfo[]; late: boolean }) {
+function PlanSide({ steps, live, agents, crew, late, clear }: { steps: Step[]; live: Live; agents: AgentInfo[]; crew: AgentInfo[]; late: boolean; clear: () => void }) {
   const [opening] = useState(late)
   const turn = live.turns.find((t) => t.who === live.active) ?? live.turns[live.turns.length - 1]
   const key = steps.slice(0, 2).map((s) => s.text).join('\n')
@@ -1369,7 +1453,7 @@ function PlanSide({ steps, live, agents, crew, late }: { steps: Step[]; live: Li
   if (!ready) return null
   return (
     <section className={`planside${ready ? '' : ' waiting'}${drawing ? ' arriving' : ''}${opening ? ' opening' : ''}`} key={shown}>
-      <h2>Plan<small>{ready ? done : 0} of {steps.length}</small></h2>
+      <h2>Plan{!turn && <button className="iconbtn planclear" onClick={clear} aria-label="Put this plan away" title="Put this plan away"><IconClose /></button>}<small>{ready ? done : 0} of {steps.length}</small></h2>
       <Bar items={ready ? steps : steps.map(() => ({}))} active={ready ? active : -1} />
       {ready && (
         <ol className={drawing ? 'drawing' : ''}>

@@ -25,7 +25,7 @@ function readJson<T>(file: string, fallback: T): T {
   } catch { return fallback }
 }
 
-function writeJson(file: string, value: unknown, mode?: number) {
+export function writeJson(file: string, value: unknown, mode?: number) {
   writeText(file, JSON.stringify(value, null, 1), mode)
 }
 
@@ -151,8 +151,13 @@ export class Store {
   constructor(readonly dir: string, private cipher: Cipher) {
     mkdirSync(join(dir, 'rooms'), { recursive: true })
     mkdirSync(join(dir, 'packs'), { recursive: true })
-    for (const meta of readRooms(dir)) this.rooms.set(meta.id, meta)
+    // Gemini CLI left Lunchbox for Antigravity, which takes its seat in old rooms and settings.
+    const moved = (crew: string[]) => [...new Set(crew.map((id) => (id === 'gemini' ? 'antigravity' : id)))]
+    for (const meta of readRooms(dir)) this.rooms.set(meta.id, { ...meta, crew: moved(meta.crew ?? []) })
     this.settings = { ...DEFAULTS, ...readJson<Partial<Settings>>(join(dir, 'settings.json'), {}) }
+    this.settings.defaultCrew = moved(this.settings.defaultCrew)
+    this.settings.disabled = this.settings.disabled.filter((id) => id !== 'gemini')
+    delete this.settings.models.gemini
     const state = readJson<{ calib?: Record<string, { at: number; pct: number; units: number; start: number }[]>; spent?: Record<string, Spent>; health?: Record<string, string>; arena?: Record<string, number>; ratings?: Ratings; lifetimes?: Record<string, number>; shared?: Record<string, number> }>(join(dir, 'state.json'), {})
     this.spent = state.spent ?? {}
     // Older builds stored a different shape here; only lists are kept.
@@ -354,7 +359,7 @@ export class Store {
       const d = new Date(day.getFullYear(), day.getMonth(), day.getDate() - (DAYS - 1 - i))
       return { day: localDay(d), start: d.getTime(), cost: 0, tokens: 0, input: 0, cached: 0, saved: 0, gross: 0, kept: 0, cut: 0, held: 0, spared: 0, trimmed: 0, warmed: 0, pings: 0 }
     })
-    const out: Ledger = { today: {}, week: {}, arena: { ...this.arena }, ratings: this.ratings, days: [], rooms: {} }
+    const out: Ledger = { today: {}, week: {}, arena: { ...this.arena }, ratings: this.ratings, days: [], rooms: {}, ever: {}, everRooms: {}, since: this.ledger[0]?.at }
     for (const raw of this.ledger) {
       // Rows from before Lunchbox priced a saving get one from what the agent reported.
       const priced = raw.usage.gross === undefined ? { ...raw, usage: { ...raw.usage, gross: (raw.agent === 'codex' ? codexSaving('', raw.usage.cached) : costSaving(raw.agent, raw.usage)) ?? undefined } } : raw
@@ -362,6 +367,8 @@ export class Store {
       // only known where the agent reported both. A saving worked back from a cost has no net.
       const u = priced.usage
       const row = u.gross !== undefined && u.saved !== undefined && u.gross > u.saved ? { ...priced, usage: { ...u, premium: u.gross - u.saved } } : priced
+      addUsage((out.ever[row.agent] ??= zero()), row.usage)
+      addUsage((out.everRooms[row.room] ??= zero()), row.usage)
       if (row.at >= week) {
         addUsage((out.week[row.agent] ??= zero()), row.usage)
         addUsage((out.rooms[row.room] ??= zero()), row.usage)

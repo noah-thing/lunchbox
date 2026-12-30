@@ -112,6 +112,7 @@ export function Palette({ commands, close, openHit, anchor }: { commands: Comman
           <IconSearch />
           <input ref={input} value={q} placeholder="Search rooms, messages and actions" onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
               if (e.key === 'ArrowDown') { e.preventDefault(); setAt(sel + 1) }
               if (e.key === 'ArrowUp') { e.preventDefault(); setAt(sel - 1) }
               if (e.key === 'Enter' && ordered[sel]) pick(ordered[sel])

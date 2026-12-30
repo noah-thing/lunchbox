@@ -112,22 +112,37 @@ export function segments(command: string) {
   // points one output at another, so those go first. &> still writes a file, so it stays a >,
   // and so does >& before a name: `echo x >&cat` writes a file called cat.
   const plain = command.replace(/\d*[<>]&(\d+|-)(?=\s|$|[|;&)])/g, ' ').replace(/&>|>&/g, '> ')
-  // Split where the shell would: a | or ; inside quotes is text, as in sed 's|a|b|' or grep "a|b".
+  const lines = () => plain.split(/[;|&\r\n]/).map((s) => s.trim()).filter(Boolean)
+  // A heredoc is text to the shell, so its quotes would pair up with ones in the commands after it.
+  if (/(?<!<)<<(?!<)/.test(plain)) return lines()
+  // Windows runs these in cmd.exe, PowerShell or Git's bash, which disagree on what ', # and ^
+  // mean, so every reading counts there.
+  if (sep === '\\') return [...new Set([split(plain, `"'`, false), split(plain, `"'`, true), split(plain, '"', false)].flatMap((s) => s ?? lines()))]
+  return split(plain, `"'`, true) ?? lines()
+}
+
+// Splits where the shell would: a | or ; inside quotes is text, as in sed 's|a|b|' or grep "a|b".
+// Null when a quote never closes (a stray apostrophe, say), which would hide every line after it
+// inside one segment.
+function split(plain: string, quotes: string, comments: boolean) {
   const out: string[] = []
   let cur = '', quote = ''
   for (let i = 0; i < plain.length; i++) {
     const c = plain[i]
     if (quote) { if (c === quote) quote = ''; else if (c === '\\' && quote === '"' && sep !== '\\') cur += plain[i++]; cur += plain[i] ?? ''; continue }
-    if (c === '"' || c === "'") { quote = c; cur += c; continue }
+    if (quotes.includes(c)) { quote = c; cur += c; continue }
     if (c === '\\' && sep !== '\\') { cur += c + (plain[++i] ?? ''); continue }
+    if (c === '^' && sep === '\\') { cur += c + (plain[++i] ?? ''); continue }
+    // A comment runs to the end of its line, and an apostrophe in it opens nothing.
+    if (c === '#' && comments && /^$|[\s;|&(]/.test(plain[i - 1] ?? '')) {
+      while (i + 1 < plain.length && !'\r\n'.includes(plain[i + 1])) i++
+      continue
+    }
     if (';|&\r\n'.includes(c)) { out.push(cur); cur = ''; continue }
     cur += c
   }
   out.push(cur)
-  // A quote that never closes (an apostrophe in a heredoc, say) would hide every line after it
-  // inside one segment, so each line is judged on its own instead.
-  if (quote) return plain.split(/[;|&\r\n]/).map((s) => s.trim()).filter(Boolean)
-  return out.map((s) => s.trim()).filter(Boolean)
+  return quote ? null : out.map((s) => s.trim()).filter(Boolean)
 }
 
 // A sed script that only prints, deletes or substitutes: an optional address, then one command
@@ -168,11 +183,16 @@ function isRead(segment: string) {
   if (/>/.test(segment)) return false
   // $(...) and backticks run their own command, and env with arguments launches one.
   if (/\$\(|`|<\(/.test(segment)) return false
+  // Outside quotes, zsh also runs =(...) and the e and + qualifiers of a pattern like *(e:'rm x':).
+  const bare = segment.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/g, '')
+  if (/\(/.test(bare)) return false
   if (/^env\s+\S/i.test(segment)) return false
-  if ((READ_GIT.test(segment) && !/--output|\s-o\s/.test(segment)) || VERSION.test(segment)) return true
-  const [first, ...rest] = segment.split(/\s+/)
+  // Read as the shell passes them on, so quotes cannot hide a flag.
+  const [first = '', ...rest] = words(segment)
+  if ((READ_GIT.test(segment) && !rest.some((a) => /^(--out|-o$)/.test(a))) || VERSION.test(segment)) return true
   const head = first.toLowerCase()
-  if (head === 'find') return !rest.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(a))
+  // ${x:--delete}, $'-delete' and -{print,delete} all become flags only once the shell expands them.
+  if (head === 'find') return !/\$\{\w*[^\w}]|\$['"]/.test(segment) && !/\{/.test(bare.replace(/\$\{\w+\}/g, '')) && !rest.some((a) => /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(a))
   if (head === 'sed') return sed(segment) === 'read'
   if (head === 'tree') return !rest.some((a) => /^(-o|--output)/.test(a))
   // --pre and --hostname-bin both name a program for rg to run.

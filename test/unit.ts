@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { antigravity, claudeLike, codex, gemini, limitOf, plain, reason } from '../electron/agents/parse'
-import { wallWhy } from '../shared/wall'
+import { antigravity, claudeLike, codex, limitOf, plain, reason } from '../electron/agents/parse'
+import { signedOut, wallWhy } from '../shared/wall'
 import { check } from '../electron/room/proof'
 import { prompt } from '../electron/room/context'
 import { chat, listModels, parseHeaders, PROVIDERS } from '../electron/agents/http'
@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { pull, suggest } from '../electron/local'
 import type { Pull } from '../shared/types'
-import { asks, foldChecklists, plan, plansBefore, sincePlan } from '../shared/plan'
+import { asks, finished, foldChecklists, plan, plansBefore, sincePlan } from '../shared/plan'
 import { canReplace, parseFeed, pick } from '../electron/macfeed'
 import { classify, rating, route, score } from '../shared/route'
 import { fill, nextRun } from '../shared/flow'
@@ -539,79 +539,84 @@ test('savings: hour long cache writes cost double, not a quarter extra', () => {
   assert.equal(cacheSaving('gpt-6', 100000, 0), null, 'unknown prices stay in tokens')
 })
 
-test('savings: Gemini CLI cached tokens are not counted twice', () => {
-  const p = gemini()
-  p.line({ type: 'result', status: 'success', stats: { total_tokens: 1300, input_tokens: 1200, output_tokens: 100, cached: 800, input: 400 } })
-  assert.deepEqual([p.turn.usage.input, p.turn.usage.cached], [400, 800])
-  const q = gemini()
-  q.line({ type: 'result', status: 'success', stats: { input_tokens: 1200, output_tokens: 100, cached: 800 } })
-  assert.equal(q.turn.usage.input, 400)
-})
-
-// Lines as agy 1.5.13 prints them with --output-format stream-json.
-test('antigravity: text, commands, a refused command and usage', () => {
+// Notifications as agy acp 1.5.14 sends them during a turn.
+test('antigravity: ACP text, commands, a refused command and usage', () => {
   const p = antigravity()
-  const step = (s: object) => p.line({ event: 'step_update', step_update: { conversation_id: 'c1', ...s } })
-  p.line({ event: 'init', conversation_id: 'c1', init: { model: 'gemini-3.8-flash-low', cwd: '/w', tools: ['run_command'], permission_mode: 'request-review' } })
-  assert.deepEqual(step({ step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'echo hi' } } }), { working: 'run_command echo hi' })
-  step({ step_index: 2, state: 'DONE', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'echo hi' }, output: 'Created At: 2026-11-20T10:42:36+01:00\nCompleted At: 2026-11-20T10:42:36+01:00\nCommand exited with code 0.\n\nCommand output:\nhi\r\n' } })
-  step({ step_index: 3, state: 'DONE', step_type: 'tool', tool_name: 'write_to_file', tool_info: { name: 'write_to_file', parameters: { TargetFile: '/w/a.txt' } } })
-  step({ step_index: 4, state: 'ERROR', step_type: 'tool', tool_name: 'run_command', tool_info: { name: 'run_command', parameters: { CommandLine: 'touch u.txt' }, error: { type: 'TOOL_ERROR', message: 'permission check failed for unsandboxed "touch u.txt": user denied permission to run command:\ntouch u.txt' } } })
-  step({ step_index: 5, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'do' })
-  step({ step_index: 5, state: 'DONE', step_type: 'agent_response', text_delta: 'ne', usage: { input_tokens: 10 } })
-  p.line({ event: 'result', result: { conversation_id: 'c1', status: 'SUCCESS', response: 'done', usage: { input_tokens: 2195, output_tokens: 67, thinking_tokens: 11, cache_read_tokens: 14126 } } })
+  const call = { toolCallId: 'c1', name: 'run_command', kind: 'execute', rawInput: { CommandLine: 'ls -1 | wc -l' } }
+  assert.deepEqual(p.update({ sessionUpdate: 'tool_call', ...call, status: 'in_progress' }), { working: 'run_command ls -1 | wc -l' })
+  p.update({ sessionUpdate: 'tool_call_update', ...call, status: 'completed', rawOutput: { output: 'Created At: 2026-11-22T13:45:37+01:00\nCompleted At: 2026-11-22T13:45:37+01:00\nCommand exited with code 0.\n\nCommand output:\n       2\r\n', exit_code: 0 } })
+  p.update({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'write_to_file', kind: 'edit', status: 'pending', rawInput: { TargetFile: '/w/a.txt' } })
+  p.update({ sessionUpdate: 'tool_call_update', toolCallId: 'c2', status: 'completed' })
+  p.refused({ name: 'run_command', rawInput: { CommandLine: 'touch u.txt' } })
+  p.update({ sessionUpdate: 'usage_update', used: 11054, size: 1048576 })
+  assert.deepEqual(p.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'do' } }), { delta: 'do' })
+  p.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ne' } })
+  p.done({ stopReason: 'end_turn', usage: { inputTokens: 15638, outputTokens: 236, cachedReadTokens: 18000, thoughtTokens: 156 } })
   const t = p.turn
   assert.equal(t.text, 'done')
-  assert.equal(t.session, 'c1')
-  assert.equal(t.model, 'gemini-3.8-flash-low')
-  assert.deepEqual(t.acts[0], { t: 'cmd', command: 'echo hi', exit: 0, out: 'Command exited with code 0.\nhi\r\n' })
-  assert.deepEqual(t.acts[1], { t: 'edit', path: '/w/a.txt', change: 'write' })
-  assert.equal(t.acts[2].t === 'cmd' && t.acts[2].exit, 1)
+  assert.deepEqual(t.acts[0], { t: 'cmd', command: 'ls -1 | wc -l', exit: 0, out: 'Command exited with code 0.\n       2\r\n' })
+  assert.deepEqual(t.acts[1], { t: 'edit', path: '/w/a.txt', change: 'write' }, 'a finished call keeps the input it started with')
   assert.deepEqual(t.denied, ['run_command(touch u.txt:*)'])
-  assert.deepEqual(t.usage, { input: 2195, output: 78, cached: 14126, cost: 0 })
+  assert.deepEqual(t.usage, { input: 15638, output: 392, cached: 18000, cost: 0 })
   assert.equal(t.error, undefined)
 })
 
-test('antigravity: models are listed once, with effort picked beside them', async () => {
-  const { learnAgyModels, agyChoice } = await import('../electron/agents/index')
-  const listed = learnAgyModels('gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n')
-  assert.deepEqual(listed, ['gemini-3.8-flash', 'claude-sonnet-4-6'])
-  assert.deepEqual(agyChoice('gemini-3.8-flash', 'high'), ['--model', 'gemini-3.8-flash', '--effort', 'high'])
-  assert.deepEqual(agyChoice('gemini-3.8-flash', 'max'), ['--model', 'gemini-3.8-flash'], 'a level the model lacks is left out')
-  assert.deepEqual(agyChoice('gemini-3.8-flash-high', 'low'), ['--model', 'gemini-3.8-flash', '--effort', 'low'], 'an id saved with its effort follows the effort picked')
-  assert.deepEqual(agyChoice('gemini-3.8-flash-high', undefined), ['--model', 'gemini-3.8-flash', '--effort', 'high'])
-  assert.deepEqual(agyChoice('claude-sonnet-4-6', 'high'), ['--model', 'claude-sonnet-4-6'], 'models with no effort setting never get one')
-  assert.deepEqual(agyChoice(undefined, 'high'), [])
+test('antigravity: models are listed once, and a pick finds its id at the level asked', async () => {
+  const { learnAgyModels } = await import('../electron/agents/index')
+  const { modelId } = await import('../electron/agents/acp')
+  const listed = learnAgyModels('gemini-3.8-flash-high\tGemini 3.8 Flash (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n')
+  assert.deepEqual(listed, ['gemini-3.8-flash', 'claude-sonnet-4-6', 'gpt-oss-120b'])
+  const ids = ['gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low', 'claude-sonnet-4-6', 'gpt-oss-120b-medium']
+  assert.equal(modelId(ids, 'gemini-3.8-flash', 'low'), 'gemini-3.8-flash-low')
+  assert.equal(modelId(ids, 'gemini-3.8-flash', 'max'), 'gemini-3.8-flash-high', 'a level the model lacks falls back to one it has')
+  assert.equal(modelId(ids, 'gemini-3.8-flash-high', 'low'), 'gemini-3.8-flash-low', 'an id saved with its level follows the level picked')
+  assert.equal(modelId(ids, 'claude-sonnet-4-6', 'high'), 'claude-sonnet-4-6')
+  assert.equal(modelId(ids, 'gpt-oss-120b', undefined), 'gpt-oss-120b-medium')
+  assert.equal(modelId(ids, undefined, 'high'), undefined)
 })
 
-test('antigravity: never starts on a Google login, only on a Gemini API key', async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
+// The fake server stands in for agy; node runs it as ./acp, the argument agy itself is given.
+async function agyTurn(access: 'plan' | 'full', extra: Record<string, unknown> = {}) {
+  const { mkdtempSync, copyFileSync, readFileSync, existsSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
-  const { run, agyKeyMode, AGY_NEEDS_KEY } = await import('../electron/agents/index')
-  // Windows takes the home folder from USERPROFILE, everywhere else from HOME.
-  const home = process.env.HOME, profile = process.env.USERPROFILE
-  process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'lb-agy-'))
-  try {
-    assert.equal(agyKeyMode(), false)
-    const r = await run('antigravity', { prompt: 'hi', system: '', cwd: process.env.HOME, access: 'plan' }, { google: 'AIza-test' }, () => {}).done
-    if (!/not installed/.test(r.error ?? '')) assert.equal(r.error, AGY_NEEDS_KEY, 'signed in with a Google account, agy is not started')
-    mkdirSync(join(process.env.HOME, '.gemini', 'antigravity-cli'), { recursive: true })
-    writeFileSync(join(process.env.HOME, '.gemini', 'antigravity-cli', 'settings.json'), JSON.stringify({ modelProvider: 'gemini' }))
-    assert.equal(agyKeyMode(), true)
-    const keyless = await run('antigravity', { prompt: 'hi', system: '', cwd: process.env.HOME, access: 'plan' }, {}, () => {}).done
-    if (!/not installed/.test(keyless.error ?? '') && !process.env.GEMINI_API_KEY) assert.equal(keyless.error, AGY_NEEDS_KEY, 'key mode without a key does not start either')
-  } finally {
-    process.env.HOME = home
-    if (profile === undefined) delete process.env.USERPROFILE
-    else process.env.USERPROFILE = profile
-  }
+  const { acp } = await import('../electron/agents/acp')
+  const dir = mkdtempSync(join(tmpdir(), 'lb-acp-'))
+  copyFileSync(join(process.cwd(), 'test', 'fake-agy-acp.mjs'), join(dir, 'acp'))
+  const logFile = join(dir, 'log.jsonl')
+  const updates: unknown[] = []
+  const t = acp({ path: process.execPath, cwd: dir, env: { ...process.env, FAKE_AGY_LOG: logFile }, access, prompt: 'next', full: 'rules\n\nnext', ...extra }, (u) => updates.push(u))
+  const { turn } = await t.done
+  const sent = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []
+  return { turn, sent, updates }
+}
+
+test('antigravity: Full access allows what agy asks, on the model and level picked', async () => {
+  const { turn, sent, updates } = await agyTurn('full', { model: 'gemini-3.8-flash', effort: 'low' })
+  assert.equal(turn.error, undefined)
+  assert.equal(turn.text, 'all done')
+  assert.equal(turn.session, 's-new')
+  assert.equal(turn.model, 'gemini-3.8-flash-low')
+  assert.deepEqual(turn.denied, [])
+  assert.equal(turn.acts[0].t === 'cmd' && turn.acts[0].command, 'touch made.txt')
+  assert.ok(!updates.some((u) => (u as { delta?: string }).delta === 'not mine'), 'another session’s text stays out')
+  assert.equal(sent.find((m) => m.method === 'session/set_model').params.modelId, 'gemini-3.8-flash-low')
+  assert.equal(sent.find((m) => m.method === 'session/set_mode').params.modeId, 'default')
+  assert.equal(sent.find((m) => m.method === 'session/prompt').params.prompt[0].text, 'rules\n\nnext', 'a new session gets the room’s protocol')
+  assert.equal(sent.find((m) => m.id === 900).result.outcome.optionId, 'allow')
 })
 
-test('antigravity: a failed run says why', () => {
-  const p = antigravity()
-  p.line({ event: 'result', result: { conversation_id: 'c2', status: 'ERROR', response: '', error: 'not signed in' } })
-  assert.equal(p.turn.error, 'not signed in')
-  assert.equal(p.turn.session, 'c2')
+test('antigravity: Plan refuses what agy asks, and a session that is gone starts again', async () => {
+  const { turn, sent } = await agyTurn('plan', { session: 's-missing' })
+  assert.equal(turn.session, 's-new')
+  assert.deepEqual(turn.denied, ['run_command(touch made.txt:*)'])
+  assert.equal(sent.find((m) => m.id === 900).result.outcome.optionId, 'deny')
+  assert.equal(sent.find((m) => m.method === 'session/set_mode').params.modeId, 'plan')
+  assert.equal(sent.find((m) => m.method === 'session/prompt').params.prompt[0].text, 'rules\n\nnext')
+  const again = await agyTurn('plan', { session: 's-old', model: 'nope-1' })
+  assert.match(again.turn.error ?? '', /Unknown model ID: nope-1/, 'a model agy does not have is said plainly')
+  const resumed = await agyTurn('plan', { session: 's-old' })
+  assert.equal(resumed.turn.session, 's-old')
+  assert.equal(resumed.sent.find((m) => m.method === 'session/prompt').params.prompt[0].text, 'next', 'a resumed session is not sent the protocol again')
 })
 
 test('savings: the ledger sums per day, per agent and per room', async () => {
@@ -693,7 +698,7 @@ test('claude: subagents get their own rows and never leak into the answer', () =
     { type: 'assistant', message: { content: [{ type: 'text', text: ' Done.' }] } },
   ]
   const updates = lines.map((l) => parser.line(l))
-  assert.equal(parser.turn.text, 'Splitting this up. Done.', 'nothing a subagent says reaches the answer')
+  assert.equal(parser.turn.text, 'Splitting this up.\n\nDone.', 'nothing a subagent says reaches the answer, and each message is its own paragraph')
   const rows = updates.flatMap((u) => u?.agents ?? [])
   assert.deepEqual(rows.filter((r) => r.state === 'running' && r.tools === 0).map((r) => r.task), ['Read the auth code', 'Write the tests'], 'both rows appear as soon as they start')
   const moving = rows.find((r) => r.id === 't1' && r.tools === 1)
@@ -2257,7 +2262,6 @@ test('slash commands: found in each agent, filled with arguments, and the folder
   put(join(home, '.claude', 'skills', 'loop', 'SKILL.md'), '---\nname: loop\ndescription: Run a prompt again and again\n---\nRepeat the task on an interval.\n')
   put(join(home, '.claude', 'skills', 'hidden', 'SKILL.md'), '---\nname: hidden\nuser-invocable: false\n---\nInternal.\n')
   put(join(home, '.codex', 'prompts', 'tests.md'), 'Write tests for the code that has none.\n')
-  put(join(home, '.gemini', 'commands', 'git', 'commit.toml'), 'description = "Write a commit message"\nprompt = """Write a commit message for {{args}}."""\n')
   put(join(folder, '.claude', 'commands', 'review.md'), 'This folder reviews $ARGUMENTS its own way.\n')
   process.env.LB_COMMANDS_HOME = home
   const prevCodex = process.env.CODEX_HOME
@@ -2266,13 +2270,12 @@ test('slash commands: found in each agent, filled with arguments, and the folder
     const { commands, expand } = await import('../electron/commands')
     const list = commands(folder)
     const names = list.map((c) => `${c.agent}:${c.name}`).sort()
-    assert.deepEqual(names, ['claude:loop', 'claude:review', 'claude:ship', 'codex:tests', 'gemini:git:commit'])
+    assert.deepEqual(names, ['claude:loop', 'claude:review', 'claude:ship', 'codex:tests'])
     const review = list.find((c) => c.name === 'review')!
     assert.match(review.body, /This folder reviews/, "the folder's own command wins")
     assert.equal(expand(review, 'src/app.ts', 'codex'), '/review src/app.ts\n\nThis folder reviews src/app.ts its own way.')
     assert.equal(expand(list.find((c) => c.name === 'ship')!, 'main origin', 'claude'), '/ship main origin\n\nCommit, then push branch main to origin.')
     assert.equal(expand(list.find((c) => c.name === 'tests')!, 'in utils', 'codex'), '/tests in utils\n\nWrite tests for the code that has none.\n\nin utils', 'a command without placeholders gets the arguments after it')
-    assert.equal(expand(list.find((c) => c.name === 'git:commit')!, 'the login fix', 'gemini'), '/git:commit the login fix\n\nWrite a commit message for the login fix.')
     const loop = list.find((c) => c.name === 'loop')!
     assert.equal(expand(loop, '5m check the build', 'claude'), '/loop 5m check the build\n\nUse your loop skill for this. 5m check the build')
     assert.match(expand(loop, '5m check the build', 'grok'), /Follow the loop skill below[\s\S]*Task: 5m check the build[\s\S]*Repeat the task on an interval\./, 'other agents get the skill itself')
@@ -2391,4 +2394,470 @@ test('codex effort: with no model picked, the levels are those of the model in i
     if (was === undefined) delete process.env.CODEX_HOME
     else process.env.CODEX_HOME = was
   }
+})
+
+test('stacks: the router stays, spreads, spends what resets first and respects folders', async () => {
+  const { mkdtempSync: temp, writeFileSync } = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { Stacks, urgency } = await import('../electron/stack')
+  const dir = temp(join(tmp(), 'lb-stacks-'))
+  const plain = { seal: (t: string) => `sealed:${t}`, open: (t: string) => t.replace(/^sealed:/, '') }
+  const keys: Record<string, string> = { groq: 'gsk_main_000000000000' }
+  const stacks = new Stacks(dir, plain, (n) => keys[n] ?? '')
+  assert.equal(stacks.pick('key:groq')?.id, 'main', 'one key is just the agent’s own key')
+  const a = stacks.addKey('key:groq', 'Work', 'gsk_work_111111111111')
+  const b = stacks.addKey('key:groq', '', 'gsk_side_222222222222')
+  assert.throws(() => stacks.addKey('key:groq', 'Again', 'gsk_work_111111111111'), /already in this stack/)
+  assert.equal(stacks.seats('key:groq').find((s) => s.id === a)?.key, 'gsk_work_111111111111', 'keys are sealed on disk and opened for use')
+  assert.equal(stacks.view('key:groq', 'Groq').accounts[2].label, 'Key 3')
+
+  // Spreads: a busy seat is passed over while an idle one waits.
+  const first = stacks.pick('key:groq')!
+  stacks.begin(first)
+  const second = stacks.pick('key:groq')!
+  assert.notEqual(second.id, first.id)
+  stacks.begin(second)
+  const third = stacks.pick('key:groq')!
+  assert.ok(![first.id, second.id].includes(third.id), 'three turns at once take three keys')
+  stacks.end(first); stacks.end(second)
+
+  // Stays: the room's own account wins while it is fine.
+  assert.equal(stacks.pick('key:groq', b)?.id, b)
+
+  // Carries on: a seat at its limit rests, and the stack is out only when all are.
+  const now = Date.now()
+  assert.equal(stacks.cool(stacks.seats('key:groq')[0], now + 3600e3), true)
+  assert.notEqual(stacks.pick('key:groq', 'main')?.id, 'main', 'a resting room account is left')
+  stacks.cool(stacks.seats('key:groq')[1], now + 1800e3)
+  stacks.cool(stacks.seats('key:groq')[2], now + 7200e3)
+  assert.equal(stacks.pick('key:groq'), null)
+  assert.ok(Math.abs(stacks.back('key:groq') - (now + 1800e3)) < 5, 'the stack is back when its first account is')
+  for (const s of stacks.seats('key:groq')) stacks.clear('key:groq', s.id)
+
+  // Spends first: of two idle accounts, the one whose unused allowance runs out sooner.
+  stacks.note('key:groq', 'main', { used: 0.4, resets: now + 6 * 3600e3 })
+  stacks.note('key:groq', a, { used: 0.6, resets: now + 3600e3 })
+  stacks.note('key:groq', b, { used: 0.98, resets: now + 600e3 })
+  assert.equal(stacks.pick('key:groq')?.id, a)
+  assert.ok(urgency(0.98, now + 600e3, now) < 0 && urgency(undefined, undefined) === 0)
+
+  // Work stays on work: a folder account takes its folder's rooms alone and no others.
+  stacks.update('key:groq', a, { only: [join(dir, 'work')] })
+  assert.equal(stacks.pick('key:groq', 'main', join(dir, 'work', 'site'))?.id, a)
+  assert.notEqual(stacks.pick('key:groq', undefined, join(dir, 'home'))?.id, a)
+  assert.notEqual(stacks.pick('key:groq', undefined, join(dir, 'workshop'))?.id, a, 'a folder is matched whole, not by prefix')
+
+  // A refused key is out until checked; paused accounts take no turns.
+  assert.equal(stacks.broke(stacks.seats('key:groq').find((s) => s.id === b)!, '401'), true)
+  stacks.update('key:groq', a, { off: true })
+  assert.equal(stacks.pick('key:groq', undefined, join(dir, 'home'))?.id, 'main')
+
+  // Renaming the main account and removing keys survive a restart.
+  stacks.update('key:groq', 'main', { label: 'Personal' })
+  stacks.remove('key:groq', b)
+  const again = new Stacks(dir, plain, (n) => keys[n] ?? '')
+  assert.deepEqual(again.view('key:groq', 'Groq').accounts.map((x) => x.label), ['Personal', 'Work'])
+  writeFileSync(join(dir, 'stacks.json'), '{broken')
+  assert.equal(new Stacks(dir, plain, (n) => keys[n] ?? '').size('key:groq'), 1, 'a damaged file never stops the app')
+  assert.equal(stacks.pick(null), null)
+})
+
+test('stacks: which agents stack, and on what', async () => {
+  const { stackOf } = await import('../electron/agents/index')
+  assert.equal(stackOf('codex'), 'login:codex')
+  assert.equal(stackOf('claude'), 'login:claude')
+  assert.equal(stackOf('openai-api'), 'key:openai')
+  assert.equal(stackOf('gemini-api'), 'key:google')
+  assert.equal(stackOf('antigravity'), null, 'Google does not allow switching accounts automatically')
+  assert.equal(stackOf('grok'), 'login:grok')
+  assert.equal(stackOf('ollama'), null)
+})
+
+test('stacks: a preferred account goes first, In order and Evenly pick as they say', async () => {
+  const { mkdtempSync: temp } = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { Stacks } = await import('../electron/stack')
+  const plain = { seal: (t: string) => t, open: (t: string) => t }
+  const stacks = new Stacks(temp(join(tmp(), 'lb-rules-')), plain, () => 'sk-main-000000000000')
+  const work = stacks.addKey('key:openai', 'Work', 'sk-work-111111111111')
+  const side = stacks.addKey('key:openai', 'Side', 'sk-side-222222222222')
+  const now = Date.now()
+
+  // Preferred: first while it can work, never the only one.
+  stacks.setRule('key:openai', { prefer: side })
+  assert.equal(stacks.pick('key:openai', 'main')?.id, side, 'a pick beats the room’s own account')
+  stacks.cool(stacks.seats('key:openai').find((s) => s.id === side)!, now + 3600e3)
+  assert.ok(stacks.pick('key:openai'), 'when it runs out the others carry on')
+  stacks.clear('key:openai', side)
+  stacks.setRule('key:openai', { prefer: '' })
+  assert.equal(stacks.view('key:openai', 'OpenAI').prefer, undefined)
+
+  // In order: the first that can work, in the order the person set.
+  stacks.setRule('key:openai', { mode: 'order' })
+  assert.equal(stacks.pick('key:openai', side)?.id, 'main')
+  stacks.move('key:openai', work, -1)
+  assert.deepEqual(stacks.seats('key:openai').map((s) => s.id), [work, 'main', side])
+  assert.equal(stacks.pick('key:openai')?.id, work)
+  stacks.cool(stacks.seats('key:openai')[0], now + 3600e3)
+  assert.equal(stacks.pick('key:openai')?.id, 'main', 'the next in line takes over')
+  stacks.clear('key:openai', work)
+
+  // Evenly: the least used, by plan reading or else by turns; a room stays unless clearly ahead.
+  stacks.setRule('key:openai', { mode: 'even' })
+  stacks.note('key:openai', 'main', { used: 0.5 })
+  stacks.note('key:openai', work, { used: 0.2 })
+  stacks.note('key:openai', side, { used: 0.25 })
+  assert.equal(stacks.pick('key:openai')?.id, work)
+  assert.equal(stacks.pick('key:openai', side)?.id, side, 'five points apart is not worth losing the cache')
+  assert.equal(stacks.pick('key:openai', 'main')?.id, work, 'thirty points apart is')
+  assert.equal(new Stacks(stacks['dir' as never], plain, () => 'sk-main-000000000000').view('key:openai', 'OpenAI').mode, 'even', 'the style is kept')
+})
+
+test('stacks: every account works like the person’s own', async () => {
+  const { mkdtempSync: temp, mkdirSync, writeFileSync, readFileSync: read, lstatSync, existsSync } = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { same } = await import('../electron/stack')
+  const root = temp(join(tmp(), 'lb-same-'))
+  const own = join(root, 'own'), extra = join(root, 'extra')
+  mkdirSync(join(own, 'skills'), { recursive: true }); mkdirSync(extra)
+  writeFileSync(join(own, 'settings.json'), '{"model":"opus"}')
+  writeFileSync(join(own, '.credentials.json'), 'secret')
+  writeFileSync(join(own, '.claude.json'), JSON.stringify({ oauthAccount: { email: 'me' }, mcpServers: { rea: { command: 'rea' } }, projects: { '/w': { hasTrustDialogAccepted: true, allowedTools: ['Bash'], lastCost: 3 } } }))
+  writeFileSync(join(extra, '.claude.json'), JSON.stringify({ oauthAccount: { email: 'work' } }))
+  const before = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = own
+  try {
+    same('claude', extra)
+    assert.ok(lstatSync(join(extra, 'settings.json')).isSymbolicLink() && lstatSync(join(extra, 'skills')).isSymbolicLink())
+    assert.ok(!existsSync(join(extra, '.credentials.json')), 'the login is never shared')
+    const conf = JSON.parse(read(join(extra, '.claude.json'), 'utf8'))
+    assert.equal(conf.oauthAccount.email, 'work', 'its own login stays')
+    assert.deepEqual(conf.mcpServers, { rea: { command: 'rea' } })
+    assert.deepEqual(conf.projects['/w'], { hasTrustDialogAccepted: true, allowedTools: ['Bash'] }, 'trust and tools, not history')
+    // Something set up later reaches the account on the next look.
+    writeFileSync(join(own, 'CLAUDE.md'), '# rules')
+    same('claude', extra)
+    assert.equal(read(join(extra, 'CLAUDE.md'), 'utf8'), '# rules')
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = before
+  }
+})
+
+test('limits: Claude’s plan comes from its own turns, never the keychain', async () => {
+  const { planWindows } = await import('../electron/agents/parse')
+  const p = claudeLike()
+  p.line({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.09, resetsAt: 1795360200 }, seven_day: { utilization: 0.64, resetsAt: 1795424400 } } } })
+  assert.deepEqual(p.turn.plan, [
+    { id: '5h', label: '5 hours', used: 0.09, resets: 1795360200000 },
+    { id: 'week', label: 'Week', used: 0.64, resets: 1795424400000 },
+  ])
+  assert.deepEqual(planWindows({ five_hour: { utilization: 2, resets_at: '2026-11-21T23:00:00.776Z' }, seven_day_opus: null }, true), [{ id: '5h', label: '5 hours', used: 0.02, resets: Date.parse('2026-11-21T23:00:00.776Z') }])
+  const src = readFileSync(join(process.cwd(), 'electron', 'limits.ts'), 'utf8')
+  assert.ok(!/find-generic-password/.test(src), 'Lunchbox never asks the keychain for Claude Code’s login')
+})
+
+// An upstream with three releases, and a person's copy with a fix the next release also makes,
+// a change in a file that release also changed, and a feature of their own.
+test('workshop: an update keeps their features, retires fixes the release made, and never half applies', { skip: process.platform === 'win32' }, async () => {
+  const fs = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { execFileSync } = await import('node:child_process')
+  const root = fs.mkdtempSync(join(tmp(), 'lb-ws-'))
+  const up = join(root, 'up'), data = join(root, 'data'), dir = join(data, 'workshop')
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' }
+  const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, ...a], { env, encoding: 'utf8' }).trim()
+  const put = (d: string, f: string, t: string) => fs.writeFileSync(join(d, f), t)
+  const lines = (n: number, edit: Record<number, string> = {}) => Array.from({ length: n }, (_, i) => edit[i] ?? `line ${i}`).join('\n') + '\n'
+  const pkg = (test = '0') => JSON.stringify({ name: 'x', version: '1.0.0', scripts: { typecheck: 'node -e 0', test: `node -e "process.exit(${test})"`, build: 'node -e 0' } })
+  fs.mkdirSync(up)
+  git(up, 'init', '-q', '-b', 'main')
+  // Like the real repo: what installing and building write is ignored, never saved as a change.
+  put(up, '.gitignore', 'node_modules\nout\npackage-lock.json\n')
+  put(up, 'package.json', pkg()); put(up, 'a.txt', 'broken\n'); put(up, 'b.txt', lines(12))
+  git(up, 'add', '-A'); git(up, 'commit', '-qm', 'one'); git(up, 'tag', 'v1.0.0')
+  git(root, 'clone', '-q', '--branch', 'v1.0.0', up, dir)
+  git(dir, 'checkout', '-q', '-b', 'mine')
+  put(dir, 'a.txt', 'fixed\n'); git(dir, 'commit', '-qam', 'Fix the broken line')
+  put(dir, 'b.txt', lines(12, { 0: 'mine' })); git(dir, 'commit', '-qam', 'Tweak the top of b')
+  put(dir, 'f.txt', 'my feature\n'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'My own feature')
+  put(up, 'a.txt', 'fixed\n'); put(up, 'b.txt', lines(12, { 11: 'upstream' })); git(up, 'commit', '-qam', 'two'); git(up, 'tag', 'v2.0.0')
+  put(up, 'package.json', pkg('1')); git(up, 'commit', '-qam', 'three, with a failing test'); git(up, 'tag', 'v3.0.0')
+  fs.mkdirSync(join(dir, 'node_modules'))
+  fs.writeFileSync(join(data, 'workshop.json'), JSON.stringify({ base: 'v1.0.0' }))
+
+  const Module = require('node:module')
+  const load = Module._load
+  Module._load = (req: string, ...rest: unknown[]) => (req === 'electron' ? { app: { getVersion: () => '2.0.0' } } : load(req, ...rest))
+  const saved = { repo: process.env.LB_WORKSHOP_REPO, ref: process.env.LB_WORKSHOP_REF }
+  process.env.LB_WORKSHOP_REPO = up
+  try {
+    const { Workshop } = await import('../electron/workshop')
+    const ws = new Workshop(data, () => {})
+    process.env.LB_WORKSHOP_REF = 'v2.0.0'
+    const s = await ws.update()
+    assert.equal(s.busy?.error, undefined, `${s.busy?.error} ${s.busy?.step} ${s.busy?.log.join(' / ')}`)
+    assert.equal(s.base, 'v2.0.0')
+    assert.deepEqual(s.retired, ['Fix the broken line'], 'the release made the same fix, so theirs is retired')
+    assert.deepEqual(s.review, ['Tweak the top of b'], 'a change in a file the release changed is worth a look')
+    assert.equal(fs.readFileSync(join(dir, 'f.txt'), 'utf8'), 'my feature\n', 'their own feature is still there')
+    assert.equal(fs.readFileSync(join(dir, 'b.txt'), 'utf8'), lines(12, { 0: 'mine', 11: 'upstream' }), 'both changes to b live side by side')
+    assert.equal(git(dir, 'log', '--format=%s', 'v2.0.0..mine'), 'My own feature\nTweak the top of b')
+
+    // A release where the checks fail: nothing moves, and the standard app keeps running.
+    const before = git(dir, 'rev-parse', 'mine')
+    process.env.LB_WORKSHOP_REF = 'v3.0.0'
+    const t = await ws.update()
+    assert.match(t.busy?.error ?? '', /a test fails on v3\.0\.0/)
+    assert.equal(t.conflict, true, 'an agent is offered to bring them over')
+    assert.equal(git(dir, 'rev-parse', 'mine'), before, 'the branch is exactly as it was')
+    assert.equal(t.base, 'v2.0.0')
+    assert.equal(git(dir, 'status', '--porcelain'), '', 'and the folder is clean')
+  } finally {
+    Module._load = load
+    for (const [k, v] of Object.entries({ LB_WORKSHOP_REPO: saved.repo, LB_WORKSHOP_REF: saved.ref })) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
+  }
+})
+
+test('stacks: accounts are told apart the way each tool tells them apart', async () => {
+  const fs = await import('node:fs')
+  const { tmpdir: tmp } = await import('node:os')
+  const { whoIs, Stacks } = await import('../electron/stack')
+  const home = fs.mkdtempSync(join(tmp(), 'lb-who-'))
+  const token = (claims: object) => `x.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.y`
+  // Codex: one email, two ChatGPT workspaces, is two accounts.
+  fs.writeFileSync(join(home, 'auth.json'), JSON.stringify({ tokens: { id_token: token({ email: 'me@x.com', 'https://api.openai.com/auth': { chatgpt_account_id: 'ws-work', chatgpt_plan_type: 'team' } }) } }))
+  assert.deepEqual(whoIs('codex', 'Logged in using ChatGPT', home), { name: 'me@x.com', id: 'ws-work', plan: 'Team' })
+  assert.equal(whoIs('codex', 'Not logged in', home), null)
+  // Claude: the organization and the email together.
+  assert.deepEqual(whoIs('claude', JSON.stringify({ loggedIn: true, email: 'me@x.com', orgId: 'org-1', planTier: 'max_5x' }), home), { name: 'me@x.com', id: 'org-1/me@x.com', plan: 'Max 5x' })
+  assert.equal(whoIs('claude', JSON.stringify({ loggedIn: false }), home), null)
+  // Grok: the xAI account its auth file is keyed by.
+  fs.writeFileSync(join(home, 'auth.json'), JSON.stringify({ 'https://auth.x.ai::b1a00492-073a': { key: 'k' } }))
+  assert.equal(whoIs('grok', 'Default model: grok-4.6\n- grok-4.6', home)?.id, 'b1a00492-073a')
+  assert.equal(whoIs('grok', 'You are not authenticated.', home), null)
+  // A second login never inherits a token or key set for the main one.
+  const stacks = new Stacks(fs.mkdtempSync(join(tmp(), 'lb-unset-')), { seal: (t: string) => t, open: (t: string) => t }, () => '')
+  fs.writeFileSync(join(stacks['dir' as never], 'stacks.json'), JSON.stringify({ stacks: { 'login:claude': [{ id: 'w', label: 'Work', home, added: 1 }] } }))
+  const again = new Stacks(stacks['dir' as never], { seal: (t: string) => t, open: (t: string) => t }, () => '')
+  const seat = again.seats('login:claude').find((s) => s.id === 'w')!
+  assert.deepEqual(seat.env, { CLAUDE_CONFIG_DIR: home })
+  assert.ok(seat.unset!.includes('CLAUDE_CODE_OAUTH_TOKEN') && seat.unset!.includes('ANTHROPIC_API_KEY'))
+  assert.equal(again.seats('login:claude')[0].unset, undefined, 'the main login runs as the tool is set up')
+  // Connector accounts are NAME=value lines, sealed.
+  const v = again.addVars('env:aider', 'Work', 'export OPENAI_API_KEY="sk-1"\n# a note\nAIDER_MODEL=o9')
+  assert.deepEqual(again.seats('env:aider').find((s) => s.id === v)!.env, { OPENAI_API_KEY: 'sk-1', AIDER_MODEL: 'o9' })
+  assert.throws(() => again.addVars('env:aider', '', 'not a setting'), /NAME=value/)
+})
+
+// As Grok sends a search for a crewmate: a line of what it will do, then the report.
+test('answers: a crewmate hands back its report, and messages never run together', async () => {
+  const { answerOf } = await import('../electron/room/engine')
+  const p = claudeLike()
+  p.line({ type: 'assistant', message: { content: [{ type: 'text', text: '' }, { type: 'text', text: "I'll search X for the opener. Only posts that come back go in the report." }, { type: 'tool_use', id: 't1', name: 'run_terminal_command', input: { command: 'x-search' } }] } })
+  p.line({ type: 'assistant', message: { content: [{ type: 'text', text: 'First pass hit lineup posts. Narrowing.' }] } })
+  const report = 'Nobody on X is naming this opener.\n\n**What people are saying**\n\n- The RA upload gets shared as a morning set, with no ID asked for or given.\n- SoundCloud rips circulate the same way.'
+  p.line({ type: 'assistant', message: { content: [{ type: 'text', text: report }] } })
+  p.line({ type: 'result', subtype: 'success', result: report, usage: {} })
+  assert.match(p.turn.text, /in the report\.\n\nFirst pass/, 'each message is its own paragraph')
+  assert.equal(answerOf({ text: p.turn.text, final: p.turn.final }, true), report, 'the answer is the report alone')
+  assert.equal(answerOf({ text: p.turn.text, final: p.turn.final }, false), p.turn.text, 'the main agent keeps everything it wrote')
+  const signoff = 'Here is everything I found, with sources and dates, across six long paragraphs of real findings.'.repeat(4)
+  assert.equal(answerOf({ text: `${signoff}\n\nLet me know if you want more.`, final: 'Let me know if you want more.' }, true), `${signoff}\n\nLet me know if you want more.`, 'a short sign off never replaces the answer')
+})
+
+test('signed out: what each tool prints reads as signed out, never as its answer', () => {
+  const claude = claudeLike()
+  claude.line({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Not logged in · Please run /login' }] }, error: 'authentication_failed' })
+  claude.line({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {} })
+  assert.equal(claude.turn.text, '')
+  assert.equal(claude.turn.final, '')
+  assert.ok(signedOut('claude', claude.turn.error!))
+
+  const cut = codex()
+  const why = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header'
+  cut.line({ type: 'thread.started', thread_id: 't' })
+  cut.line({ type: 'error', message: `Reconnecting... 1/5 (${why})` })
+  assert.equal(cut.turn.lost, true, 'ten tries without a login end the same way, so the first is enough')
+  assert.ok(signedOut('codex', cut.turn.error!))
+
+  const back = codex()
+  assert.equal(back.line({ type: 'error', message: 'Reconnecting... 2/5 (stream disconnected before completion)' })?.working, '~Reconnecting, try 2 of 5')
+  back.line({ type: 'error', message: 'stream disconnected' })
+  back.line({ type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'Done.' } })
+  back.line({ type: 'turn.completed', usage: {} })
+  assert.equal(back.turn.error, undefined, 'a connection that came back is no error')
+  assert.ok(!back.turn.lost)
+
+  const gone = claudeLike()
+  gone.line({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['No conversation found with session ID: 1', '[ede_diagnostic] x'] })
+  assert.match(gone.turn.error!, /No conversation found/)
+
+  assert.ok(signedOut('grok', 'Not signed in. Run grok login'))
+  assert.ok(!signedOut('openai-api', '401 Unauthorized'), 'an API agent has a key, not a login')
+  assert.ok(!signedOut('claude', 'Invalid API key · Fix external API key'))
+  assert.equal(wallWhy('Claude Code', 'Not logged in · Please run /login', 'claude'), 'Claude Code is not signed in')
+  assert.match(wallWhy('Claude Code', 'Invalid API key · Fix external API key', 'claude'), /not in Lunchbox/)
+  assert.match(wallWhy('OpenAI', '401 Unauthorized', 'openai-api'), /Check the key in Agents/)
+})
+
+test('stacks: a connector’s own key counts, and what is out says why', async () => {
+  const { Stacks } = await import('../electron/stack')
+  const dir = mkdtempSync(join(tmpdir(), 'lb-conn-'))
+  const plain = { seal: (t: string) => t, open: (t: string) => t }
+  const keys: Record<string, string> = { 'conn:deep': 'sk-main-000000' }
+  const stacks = new Stacks(dir, plain, (n) => keys[n] ?? '')
+  const stack = 'key:conn:deep'
+  const work = stacks.addKey(stack, 'Work', 'sk-work-111111')
+  assert.deepEqual(stacks.seats(stack).map((s) => s.key), ['sk-main-000000', 'sk-work-111111'])
+  assert.throws(() => stacks.addKey(stack, '', 'sk-main-000000'), /already in this stack/)
+
+  const until = Date.now() + 3600e3
+  stacks.update(stack, work, { only: [join(dir, 'job')] })
+  stacks.cool({ stack, id: 'main' }, until)
+  assert.match(stacks.out(stack, join(dir, 'home'))!.why, /out until Main/)
+  assert.equal(stacks.out(stack, join(dir, 'job')), null, 'the account kept for a folder still works there')
+  assert.ok(stacks.alive(stack), 'so the agent as a whole is not out')
+  // What is resting is still resting after a restart, so a limit is not run into again.
+  assert.ok(new Stacks(dir, plain, (n) => keys[n] ?? '').out(stack, join(dir, 'home')))
+
+  // Taking the main key away moves the next one up, unless that would use a folder's key everywhere.
+  assert.throws(() => stacks.promote(stack), /kept for a folder/)
+  stacks.update(stack, work, { only: [] })
+  assert.equal(stacks.promote(stack), 'sk-work-111111')
+  keys['conn:deep'] = 'sk-work-111111'
+  assert.deepEqual(stacks.view(stack, 'Deep').accounts.map((a) => a.label), ['Work'])
+})
+
+test('stacks: a paused account keeps its folders, and a new or moved key starts clean', async () => {
+  const { Stacks } = await import('../electron/stack')
+  const dir = mkdtempSync(join(tmpdir(), 'lb-kept-'))
+  const plain = { seal: (t: string) => t, open: (t: string) => t }
+  const keys: Record<string, string> = { groq: 'gsk_home_000000' }
+  const stacks = new Stacks(dir, plain, (n) => keys[n] ?? '')
+  const stack = 'key:groq'
+  const work = stacks.addKey(stack, 'Work', 'gsk_work_111111')
+  const job = join(dir, 'job'), home = join(dir, 'home')
+  stacks.update(stack, work, { only: [job], off: true })
+  assert.equal(stacks.pick(stack, undefined, job), null, 'work is not moved to the personal key')
+  assert.match(stacks.out(stack, job)!.why, /kept for this folder is paused/)
+  assert.equal(stacks.pick(stack, undefined, home)?.id, 'main')
+  assert.equal(stacks.out(stack, home), null)
+  stacks.update(stack, work, { only: [], off: false })
+  assert.equal(stacks.out(stack, job), null)
+
+  // A key turned away once is not asked again for the same message, however short its wait was.
+  assert.equal(stacks.pick(stack, undefined, home, Date.now(), new Set([`${stack}/main`]))?.id, work)
+  assert.equal(stacks.pick(stack, undefined, home, Date.now(), new Set([`${stack}/main`, `${stack}/${work}`])), null)
+
+  // A replaced main key does not inherit what was said about the old one.
+  stacks.broke({ stack, id: 'main', label: 'Main' }, '401')
+  stacks.cool({ stack, id: 'main' }, Date.now() + 3600e3)
+  stacks.renew(stack)
+  assert.deepEqual(stacks.view(stack, 'Groq').accounts.map((a) => [a.broken, a.cooling]), [[undefined, undefined], [undefined, undefined]])
+
+  // A turn running on the key that moves up still ends, under its old id.
+  const seat = stacks.seats(stack).find((s) => s.id === work)!
+  stacks.begin(seat)
+  keys.groq = stacks.promote(stack)
+  assert.deepEqual(stacks.view(stack, 'Groq').accounts.map((a) => [a.id, a.busy]), [['main', 1]])
+  stacks.end(seat)
+  assert.equal(stacks.view(stack, 'Groq').accounts[0].busy, 0)
+})
+
+test('stacks: a damaged file falls back to the last good copy', async () => {
+  const { existsSync, writeFileSync } = await import('node:fs')
+  const { Stacks } = await import('../electron/stack')
+  const dir = mkdtempSync(join(tmpdir(), 'lb-bak-'))
+  const plain = { seal: (t: string) => t, open: (t: string) => t }
+  const make = () => new Stacks(dir, plain, () => 'gsk_main_000000')
+  make().addKey('key:groq', 'Work', 'gsk_work_111111')
+  writeFileSync(join(dir, 'stacks.json'), '{"stacks": {"key:gr')
+  assert.deepEqual(make().view('key:groq', 'Groq').accounts.map((a) => a.label), ['Main', 'Work'])
+  assert.ok(existsSync(join(dir, 'stacks.json.damaged')), 'and the damaged one is kept')
+})
+
+test('limits: a window for another model does not hold up this one, and a full main account is not the whole agent', async () => {
+  const { Limits, pressure } = await import('../electron/limits')
+  // Sooner than the hour an unknown reset is given, so the plan's own time is what counts.
+  const resets = Date.now() + 600e3
+  const l = { at: Date.now(), windows: [{ id: 'week', label: 'Week', used: 0.4 }, { id: 'week-opus', label: 'Opus', used: 1, resets }] } as never
+  assert.equal(pressure(l, 'claude-sonnet-5-6').used, 0.4)
+  assert.equal(pressure(l, 'claude-opus-5-6').used, 1)
+
+  const full = { at: Date.now(), windows: [{ id: '5h', label: '5 hours', used: 1, resets }] }
+  const store = { dir: mkdtempSync(join(tmpdir(), 'lb-gate-')), settings: { models: {} }, spent: {} as Record<string, { until: number }> }
+  let spare = true
+  const limits = new Limits(store as never, () => {}, () => [], (_id, until) => (spare ? 0 : until)) as unknown as { gate: (id: string, l: unknown) => boolean }
+  limits.gate('codex', full)
+  assert.equal(store.spent.codex, undefined, 'a second account has room, so Codex is not out')
+  spare = false
+  limits.gate('codex', full)
+  assert.equal(store.spent.codex.until, resets)
+  spare = true
+  limits.gate('codex', full)
+  assert.equal(store.spent.codex, undefined, 'and it is back when an account is')
+})
+
+test('plan: steps ticked one by one all count, and a finished plan leaves with the next message', () => {
+  const ev = (e: object, i: number) => ({ id: String(i), at: i, ...e }) as Event
+  const events = [
+    { kind: 'you', text: 'Build it' },
+    { kind: 'say', who: 'claude', text: 'Plan:\n\n- [ ] Read the code\n- [ ] Build the page\n- [ ] Run the tests', acts: [] },
+    { kind: 'say', who: 'claude', text: '- [x] Read the code\n\nNow the page.\n\n- [x] Build the page\n\nAnd the tests.\n\n- [x] Run the tests\n\nAll done.', acts: [] },
+  ].map(ev)
+  assert.deepEqual(plan(events).map((s) => s.done), [true, true, true])
+  assert.deepEqual(finished(events), [], 'it stays while its work is the last thing said')
+  const on = [...events, ev({ kind: 'you', text: 'Thanks. What is the weather?' }, 9)]
+  assert.deepEqual(plan(on), [])
+  assert.deepEqual(finished(on).map((s) => s.text), ['Read the code', 'Build the page', 'Run the tests'], 'the chat can still show it as done')
+  const open = [...events.slice(0, 2), ev({ kind: 'you', text: 'Go on' }, 9)]
+  assert.equal(plan(open).length, 3, 'a plan with steps left stays')
+})
+
+test('text that looks like something else stays as it was written', async () => {
+  const { readCall } = await import('../electron/agents/textcalls')
+  const { replace } = await import('../electron/agents/bench')
+  const { expand } = await import('../electron/commands')
+  const specs = [{ name: 'read_file', description: '', input: { path: 'string' }, required: ['path'] }] as never
+  const pkg = 'Here it is:\n\n```json\n{ "name": "my-app", "version": "1.0.0" }\n```'
+  assert.deepEqual(readCall(pkg, specs), { before: pkg }, 'a package.json is not a tool call')
+  assert.match(readCall('```json\n{ "name": "my-app", "arguments": {} }\n```', specs).error!, /no tool called my-app/)
+  assert.equal(readCall('```json\n{ "name": "read_file", "arguments": { "path": "a" } }\n```', specs).call?.name, 'read_file')
+
+  assert.equal(replace('a\r\nb\r\nc\r\n', 'a\nb', 'x\ny', false), 'x\r\ny\r\nc\r\n', 'an edit on a Windows file keeps its line ends')
+  assert.equal(replace('a\nb\n', 'a\nb', 'x', false), 'x\n')
+
+  const command = (body: string) => ({ agent: 'claude', kind: 'command', name: 'review', body, from: 'yours' }) as never
+  assert.equal(expand(command('Compare $ARGUMENTS'), 'the $5 plan and the $1 trial', 'codex'), '/review the $5 plan and the $1 trial\n\nCompare the $5 plan and the $1 trial')
+  assert.equal(expand(command("Run awk '{print $2}' on $1"), 'log.txt', 'codex'), "/review log.txt\n\nRun awk '{print $2}' on log.txt")
+
+  assert.equal(fill('Then {{previous}}', { date: 'x', previous: "kill $$ and $' and $&" }), "Then kill $$ and $' and $&")
+  assert.equal(logs('set -e; npm test'), false, 'a shell that stops early never hands over its output')
+  assert.equal(logs('set -euo pipefail\nnpm test'), false)
+  assert.equal(logs('set -x; npm test'), true)
+})
+
+test('images: the current model, in the format the file name asks for', async () => {
+  const { openaiImage } = await import('../electron/images')
+  const real = globalThis.fetch
+  const bodies: Record<string, unknown>[] = []
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)))
+    return new Response(JSON.stringify({ data: [{ b64_json: Buffer.from('img').toString('base64') }], usage: { input_tokens: 100, output_tokens: 1000 } }))
+  }) as never
+  try {
+    const dir = mkdtempSync(join(tmpdir(), 'lb-img-'))
+    const usage = await openaiImage('k', 'a red kite', join(dir, 'kite.jpg'))
+    await openaiImage('k', 'a red kite', join(dir, 'kite.png'))
+    assert.deepEqual(bodies.map((b) => b.output_format), ['jpeg', 'png'])
+    assert.ok(bodies.every((b) => b.model !== 'gpt-image-1'), 'shut down in October 2026')
+    assert.ok(Math.abs(usage.cost - 0.0305) < 1e-9)
+  } finally { globalThis.fetch = real }
+})
+
+test('prices: the newest models are priced as published', () => {
+  assert.equal(claudeCost('claude-opus-5-6', { input: 1e6, read: 1e6, output: 1e6, short: 0 }), 24.2)
+  assert.ok(Math.abs(claudeCost('claude-sonnet-5-6', { input: 1e6, read: 1e6, output: 1e6, short: 0 })! - 12.1) < 1e-9)
+  assert.ok(Math.abs(codexSaving('gpt-6.3-astra', 1e6) - 7.6) < 1e-9)
 })

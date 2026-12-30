@@ -83,7 +83,7 @@ const STEPS: { name: string; line: string; art: (alphabets: string[]) => Run[][]
 
 // Where the person asks for what Lunchbox is missing. An agent builds it into their own copy of
 // the source, they open that version in place of the standard one, and they can send it to us.
-export function Workshop({ go, say }: { go: (v: View) => void; say: (t: string) => void }) {
+export function Workshop({ go, say, idea }: { go: (v: View) => void; say: (t: string) => void; idea?: string }) {
   const [state, setState] = useState<WorkshopState | null>(null)
   const [details, setDetails] = useState(false)
   const rooms = useApp((s) => s.rooms)
@@ -119,8 +119,10 @@ export function Workshop({ go, say }: { go: (v: View) => void; say: (t: string) 
       const r = await desk.call('workshop:idea', text, crew)
       if (r?.room) go({ name: 'room', id: r.room })
       else setState(await desk.call('workshop'))
+      return true
     } catch (e) {
       say(reason(e))
+      return false
     }
   }
 
@@ -157,11 +159,34 @@ export function Workshop({ go, say }: { go: (v: View) => void; say: (t: string) 
           </section>
         )}
 
-        <Ask disabled={busy || !!state?.waiting} onStart={build} />
+        {!!state?.retired?.length && (
+          <section className="ws-note rise">
+            <div className="grow">
+              <b>Lunchbox {label(state.base)} does this itself now</b>
+              <span>So your own version of it was retired, and nothing runs twice: {state.retired.join('; ')}.</span>
+            </div>
+            <button className="btn small quiet" onClick={() => desk.call('workshop:forget', 'retired').then(setState)}>Got it</button>
+          </section>
+        )}
+        {!!state?.review?.length && (
+          <section className="ws-note rise">
+            <div className="grow">
+              <b>Worth a second look</b>
+              <span>{state.review.length === 1 ? 'One of your changes is' : `${state.review.length} of your changes are`} in code that Lunchbox {label(state.base)} also changed: {state.review.join('; ')}. Everything builds and passes its tests, but the release may already cover the same thing.</span>
+            </div>
+            <button className="btn small" disabled={busy} onClick={async () => {
+              const started = await build(`Lunchbox was updated to ${label(state.base)}. Compare these changes of mine with what the release changed in the same files: ${state.review!.join('; ')}. When the release already does what one of them did, remove mine so nothing happens twice. Keep everything that is still mine to have. Make the typecheck, the tests and the build pass.`)
+              if (started) desk.call('workshop:forget', 'review').then(setState)
+            }}>Have an agent compare</button>
+            <button className="btn small quiet" onClick={() => desk.call('workshop:forget', 'review').then(setState)}>Keep as is</button>
+          </section>
+        )}
+
+        <Ask disabled={busy || (!!state?.waiting && !state.busy?.error)} onStart={build} idea={idea} />
 
         {state && (busy || state.busy?.error) && (
           <Progress state={state} first={!state.ready} retry={() => (state.waiting ? build(state.waiting) : act(last.current ?? (state.ready ? 'workshop:open' : 'workshop:setup')))} clear={() => act('workshop:dismiss')}
-            agent={state.conflict ? () => build(`Bring my Workshop changes from Lunchbox ${state.base} onto ${state.current}. Git could not move them on its own, because the same code changed in the release. Rebase the commits on the branch mine onto the tag ${state.current} by hand, keep what each change was for, and make the typecheck, the tests and the build pass.`) : undefined} />
+            agent={state.conflict ? () => build(`Bring my Workshop changes from Lunchbox ${state.base} onto ${state.current}. Git could not move them on its own, because the same code changed in the release. Rebase the commits on the branch mine onto the tag ${state.current} by hand and keep what each change was for. When the release already does what one of my changes did, drop mine instead of keeping both. Make the typecheck, the tests and the build pass.`) : undefined} />
         )}
 
         {behind && !busy && (
@@ -284,8 +309,9 @@ function Progress({ state, first, retry, clear, agent }: { state: WorkshopState;
 }
 
 // Who builds starts as the default crew and can be changed here, the same menu as a room's.
-function Ask({ disabled, onStart }: { disabled: boolean; onStart: (text: string, crew: string[]) => void }) {
-  const [text, setText] = useState('')
+// An idea brought from another page is filled in, for the person to read and send.
+function Ask({ disabled, onStart, idea }: { disabled: boolean; onStart: (text: string, crew: string[]) => void; idea?: string }) {
+  const [text, setText] = useState(idea ?? '')
   const field = useRef<HTMLTextAreaElement>(null)
   const agents = useApp((s) => s.agents)
   const builders = useBuilders()
@@ -299,7 +325,7 @@ function Ask({ disabled, onStart }: { disabled: boolean; onStart: (text: string,
     <section className="ws-ask rise" style={{ '--i': 1 } as CSSProperties}>
       <div className="ws-field">
         <textarea ref={field} rows={2} value={text} disabled={disabled} placeholder="What should Lunchbox do that it does not do yet?"
-          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go() } }} />
+          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); go() } }} />
         <div className="ws-fieldfoot">
           {crew.length > 0 ? (
             <>

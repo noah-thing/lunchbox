@@ -3,10 +3,11 @@ import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFil
 import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, safeStorage, screen, shell, type Rectangle } from 'electron'
-import type { Access, ChatSource, Connector, Flow, Report, Settings, Skill } from '../shared/types'
+import type { Access, ChatSource, Connector, Flow, PlanLimits, Report, Settings, Skill, Stack } from '../shared/types'
 import { Count } from './count'
-import { agyKeyMode, agySettings, effortsFor, installed, modelsFor, testConnector, useConnectors } from './agents'
-import { setBase } from './agents/http'
+import { agyKeyMode, agySettings, effortsFor, installed, modelsFor, stackOf, testConnector, useConnectors } from './agents'
+import { LOGINS, Stacks } from './stack'
+import { listModels, setBase } from './agents/http'
 import { markdown, replay } from './export'
 import { Flows } from './flows'
 import { fetchPack, importPack, loadPacks, packJson, removePack } from './packs'
@@ -22,7 +23,7 @@ import { Browser, type Device } from './browser'
 import { Toolbox } from './tools'
 import { Store, type Cipher } from './store'
 import { cancelPull, pull, start } from './local'
-import { Limits } from './limits'
+import { accountLimits, fullWindows, Limits, observe, pressure } from './limits'
 import { allowed, claudeDir, found, read, resumes, room as roomFrom } from './import'
 import { Workshop } from './workshop'
 import { commands, expand } from './commands'
@@ -66,6 +67,7 @@ let browser: Browser
 let toolbox: Toolbox
 let updates: Updates | undefined
 let workshop: Workshop
+let stacks: Stacks
 const packs = () => loadPacks(store.packFiles())
 const name = (id: string) => engine.agents.find((a) => a.id === id)?.short ?? id
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'room'
@@ -285,6 +287,17 @@ function wire() {
     await engine.refresh()
     return { keyMode: agyKeyMode(), hasKey: true }
   })
+  // Back to the Google account agy is signed in to: only modelProvider leaves its settings.
+  h('agents:agy-login', async () => {
+    const file = agySettings()
+    if (existsSync(file)) {
+      const current = JSON.parse(readFileSync(file, 'utf8'))
+      if (current.modelProvider === 'gemini') delete current.modelProvider
+      writeFileSync(file, JSON.stringify(current, null, 2), { mode: 0o600 })
+    }
+    await engine.refresh()
+    return { keyMode: agyKeyMode(), hasKey: !!store.keys().google }
+  })
   h('agents:efforts', (id: string, model?: string) => effortsFor(id, typeof model === 'string' && model ? model : undefined).catch(() => []))
   h('rooms', () => engine.summaries())
   h('room', (id: string) => ({ meta: store.room(id), events: store.events(id), live: engine.live(id) }))
@@ -422,6 +435,7 @@ function wire() {
   h('room:studio', (id: string, on: boolean) => engine.setStudio(id, on))
   h('room:takeback', (id: string, queued: string) => engine.takeBack(id, queued))
   h('room:decide', (id: string, ref: string, index: number, access: Access) => { engine.decide(id, ref, index, access) })
+  h('room:again', (id: string, ref: string, access: Access) => { engine.again(id, ref, access) })
   h('room:pick', (id: string, arena: string, who: string) => engine.pick(id, arena, who))
   h('room:pin', (id: string, event: string) => engine.pin(id, event))
   h('room:block', (id: string, block: string, text: string | null) => (text === null ? engine.dropBlock(id, block) : engine.editBlock(id, block, text)))
@@ -431,7 +445,9 @@ function wire() {
   h('ledger', () => engine.ledger())
   h('settings', () => store.settings)
   h('settings:set', async (patch: Partial<Settings>) => {
+    const had = patch.connectors ? store.settings.connectors ?? [] : []
     store.saveSettings(patch)
+    for (const c of had) if (!patch.connectors!.some((x) => x.id === c.id)) { stacks.drop(`key:conn:${c.id}`); stacks.drop(`env:${c.id}`) }
     // Turning the count back on sends today's count straight away.
     if (patch.count === true) void count?.send()
     if (patch.connectors) useConnectors(store.settings.connectors)
@@ -445,8 +461,60 @@ function wire() {
   h('spent:clear', (id: string) => { delete store.spent[id]; store.saveState(); emit('ledger', engine.ledger()) })
   h('keys', () => Object.fromEntries(Object.entries(store.keys()).filter(([k]) => !k.startsWith('tool:')).map(([k, v]) => [k, v.length >= 20 ? `${v.slice(0, 4)}…${v.slice(-4)}` : '••••••••'])))
   h('keys:set', async (provider: string, key: string) => {
-    store.setKey(provider, key.trim())
+    // Taking away a stacked agent's own key moves the next one up, so the rest are not left behind
+    // an agent that says it has none.
+    store.setKey(provider, key.trim() || (provider.startsWith('conn:') ? '' : stacks.promote(`key:${provider}`)))
+    if (key.trim()) stacks.renew(`key:${provider}`)
+    freed(`key:${provider}`)
+    emit('stacks', stackList())
     return engine.refresh()
+  })
+  h('stacks', () => stackList())
+  // A new key is tried with the provider before it joins, so a typo never takes a seat.
+  h('stack:add-key', async (stack: string, label: string, key: string) => {
+    const name = stack.slice(4)
+    key = String(key ?? '').trim()
+    if (!stack.startsWith('key:') || !key) throw new Error('Paste the key first')
+    await listModels(name, key).catch((e: Error) => { throw new Error(`The provider did not accept that key${e.message ? `: ${e.message}` : ''}`) })
+    if (!store.keys()[name]) {
+      store.setKey(name, key)
+      stacks.renew(stack)
+      if (label.trim()) stacks.update(stack, 'main', { label })
+    } else stacks.addKey(stack, label, key)
+    freed(stack)
+    await engine.refresh()
+    emit('stacks', stackList())
+    stacks.orgs(stack).catch(() => {})
+    return stackList()
+  })
+  h('stack:add-vars', (stack: string, label: string, text: string) => { stacks.addVars(stack, label, String(text ?? '')); freed(stack); return stackList() })
+  h('stack:add-login', async (agent: string, label: string) => { await stacks.addLogin(agent, label); return stackList() })
+  h('stack:sign-in', async (stack: string, id: string) => { await stacks.signIn(stack, id); return stackList() })
+  h('stack:code', (stack: string, code: string) => stacks.code(stack, code))
+  h('stack:cancel', (stack: string) => { stacks.cancel(stack); return stackList() })
+  h('stack:check', async (stack: string, id: string) => {
+    stacks.clear(stack, id)
+    if (stack.startsWith('login:')) await stacks.check(stack, id)
+    freed(stack)
+    return stackList()
+  })
+  // The agents' own logins, signed in to from wherever the person meets a signed out one.
+  h('logins', () => logins())
+  h('login:start', async (agent: string) => { await stacks.signIn(`login:${agent}`, 'main'); return logins() })
+  h('login:code', (agent: string, code: string) => stacks.code(`login:${agent}`, String(code ?? '')))
+  h('login:cancel', (agent: string) => { stacks.cancel(`login:${agent}`); return logins() })
+  h('login:check', async (agent: string) => { const ok = await stacks.check(`login:${agent}`, 'main'); emit('logins', logins()); return ok })
+  h('stack:rule', (stack: string, change: { mode?: 'auto' | 'order' | 'even'; prefer?: string }) => { stacks.setRule(stack, change); return stackList() })
+  h('stack:move', (stack: string, id: string, by: -1 | 1) => { stacks.move(stack, id, by === -1 ? -1 : 1); return stackList() })
+  h('stack:update', (stack: string, id: string, change: { label?: string; only?: string[]; off?: boolean }) => { stacks.update(stack, id, change); freed(stack); return stackList() })
+  // The main key of a key stack is the agent's own key: removing it moves the next key up.
+  h('stack:remove', async (stack: string, id: string) => {
+    if (id === 'main' && stack.startsWith('key:')) {
+      store.setKey(stack.slice(4), stacks.promote(stack))
+      await engine.refresh()
+    } else stacks.remove(stack, id)
+    emit('stacks', stackList())
+    return stackList()
   })
   h('keys:secure', () => safeStorage.isEncryptionAvailable())
   h('update', () => updates?.state)
@@ -458,7 +526,8 @@ function wire() {
   h('report:diagnostics', () => diagnostics(engine.agents))
   h('report:send', (r: Report) => send(r, store.dir, Object.values(store.keys())))
   h('error:log', (message: string) => logError('window', String(message).slice(0, 4000)))
-  h('connector:test', (c: Connector, key: string, headers?: string) => testConnector(c, key ?? '', typeof headers === 'string' ? headers : ''))
+  // A connector being edited is tested with what is saved for it wherever nothing new was typed.
+  h('connector:test', (c: Connector, key: string, headers?: string) => testConnector(c, key || store.keys()[`conn:${c.id}`] || '', typeof headers === 'string' ? headers : store.keys()[`conn:${c.id}:headers`] ?? ''))
   // An installer may have just added its folder to the shell profile, so the PATH is read again.
   h('connector:installed', (bins: string[]) => { resetPath(); return installed(Array.isArray(bins) ? bins : []) })
   h('packs', () => packs().filter((p) => !p.hidden))
@@ -476,7 +545,8 @@ function wire() {
     // The crew picked in the Workshop's own menu, when it names agents Lunchbox knows.
     const known = new Set(engine.agents.filter((a) => !engine.why(a.id)).map((a) => a.id))
     const picked = Array.isArray(chosen) ? chosen.filter((id): id is string => typeof id === 'string' && known.has(id)) : []
-    const crew = picked.length ? picked : defaults().crew
+    const again = idea === workshop.waiting ? workshop.crew ?? [] : []
+    const crew = picked.length ? picked : again.length ? again : defaults().crew
     if (!crew.length) throw new Error('Connect an agent first, on the Agents page')
     const start = () => {
       const meta = engine.create({ crew, workspace: workshop.dir, pack: 'workshop', name: idea.split('\n')[0].slice(0, 60) })
@@ -487,8 +557,10 @@ function wire() {
     }
     if (workshop.isReady()) return { room: start() }
     workshop.waiting = idea
+    workshop.crew = crew
     void workshop.setup().then(async (s) => {
-      if (s.busy?.error) { workshop.waiting = undefined; emit('workshop', await workshop.state()); return }
+      // The idea is kept, so Try again after a failed setup still builds it.
+      if (s.busy?.error) { emit('workshop', await workshop.state()); return }
       start()
       emit('workshop', await workshop.state())
     })
@@ -504,6 +576,7 @@ function wire() {
   h('workshop:dismiss', () => workshop.dismiss())
   h('workshop:reset', () => workshop.reset())
   h('workshop:update', () => workshop.update())
+  h('workshop:forget', (what: 'retired' | 'review') => workshop.forget(what === 'review' ? 'review' : 'retired'))
   h('workshop:folder', () => shell.openPath(workshop.dir))
   // A suggestion is the person's note, or what they asked their agents for, with the whole change
   // attached. It goes the way reports go: to the maintainers' Telegram and the reports repo.
@@ -618,6 +691,7 @@ app.on('second-instance', (_e, argv) => {
 app.whenReady().then(async () => {
   if (!first) return
   workshop = new Workshop(app.getPath('userData'), (s) => emit('workshop', s))
+  workshop.ideas = (since) => (engine ? engine.summaries().filter((r) => r.pack === 'workshop' && r.workspace === workshop.dir && r.updated > since).map((r) => r.name) : [])
   // The person chose to run their own build: it opens instead, unless it failed last time.
   if (await workshop.takeOver()) return
   // The Lunchbox folder exists from the first launch, so the first room has somewhere to go.
@@ -633,8 +707,42 @@ app.whenReady().then(async () => {
     ...(store.settings.browser !== false && (access === 'workspace' || access === 'full') ? browser.tools(who, folder, room) : []),
     ...(access === 'plan' ? [] : toolbox.tools()),
   ]
-  limits = new Limits(store, (l) => { emit('limits', l); emit('ledger', engine.ledger()) }, () => engine.agents.filter((a) => a.found && a.via === 'cli').map((a) => a.id))
-  engine = new Engine(store, { emit, notify, packs, tools, turned: (who, u) => limits.turned(who, u), flow: (f) => flows?.put(f) }, hands, new Snapshots(join(app.getPath('userData'), 'checkpoints')))
+  let soon: NodeJS.Timeout | null = null
+  stacks = new Stacks(store.dir, cipher, (name) => store.keys()[name] ?? '', () => {
+    if (soon) return
+    soon = setTimeout(() => { soon = null; if (engine) { emit('stacks', stackList()); emit('logins', logins()) } }, 120)
+  })
+  // Someone else may be signed in now, so what was known about the last one's limits is let go.
+  stacks.signed = (stack) => {
+    freed(stack)
+    const agent = stack.split(':')[1]
+    if (store.health[agent]) { delete store.health[agent]; store.saveState() }
+    engine.refresh().catch(() => {})
+    limits.poll(agent).catch(() => {})
+  }
+  limits = new Limits(store, (l) => {
+    // The main login's plan is the one Limits reads; the router weighs it with the others.
+    for (const id of Object.keys(LOGINS)) if (l[id]) gauge(id, 'main', l[id])
+    emit('limits', l)
+    emit('ledger', engine.ledger())
+  }, () => engine.agents.filter((a) => a.found && a.via === 'cli').map((a) => a.id), (id, until) => {
+    // The agent is out only when its other accounts are too.
+    const stack = `login:${id}`
+    if (stacks.size(stack) < 2) return until
+    stacks.cool({ stack, id: 'main' }, until, undefined, true)
+    return stacks.alive(stack) ? 0 : stacks.back(stack) || until
+  })
+  engine = new Engine(store, {
+    emit, notify, packs, tools, turned: (who, u) => limits.turned(who, u), flow: (f) => flows?.put(f),
+    // A turn's own report of the plan keeps Pool and the stack router current without the keychain.
+    planned: (who, seat, windows) => {
+      const home = seat?.env && Object.values(seat.env)[0]
+      if (who === 'claude') observe(home, windows)
+      if (seat && seat.id !== 'main') gauge(who, seat.id, { agent: who, windows, at: Date.now() })
+      else if (who === 'claude') limits.poll('claude').catch(() => {})
+    },
+  }, hands, new Snapshots(join(app.getPath('userData'), 'checkpoints')))
+  engine.stacks = stacks
   flows = new Flows(store, engine, { emit, notify })
   count = new Count(store)
   count.start()
@@ -652,11 +760,76 @@ app.whenReady().then(async () => {
   engine.sweep()
   await engine.refresh()
   limits.start()
+  readSeats().catch(() => {})
+  // A person running their own version gets it brought along to this release in the background.
+  workshop.follow().catch(() => {})
+  setInterval(() => { readSeats().catch(() => {}) }, 90e3).unref()
   flows.start()
   remote.start()
   toolbox.startAll()
 })
-app.on('before-quit', () => { workshop?.stop(); engine?.stopAll(); limits?.stop(); flows?.stop(); remote?.stop(); toolbox?.stopAll(); store?.flush() })
+app.on('before-quit', () => { workshop?.stop(); engine?.stopAll(); limits?.stop(); flows?.stop(); remote?.stop(); toolbox?.stopAll(); stacks?.stopAll(); store?.flush() })
 app.on('will-quit', finishStops)
 app.on('window-all-closed', () => { if (!mac) app.quit() })
 app.on('activate', () => { if (!wins.size && store) createWindow() })
+
+// Every stack the agents here can use: logins for the command line agents that are installed, and
+// one per API key, named after the agents that share it.
+function stackList(): Stack[] {
+  const keyed = new Map<string, { name: string; id: string }[]>()
+  const out: Stack[] = []
+  for (const a of engine.agents) {
+    const st = stackOf(a.id)
+    if (!st) continue
+    if (st.startsWith('login:')) { if (a.found) out.push(stacks.view(st, a.name, a.id)); continue }
+    keyed.set(st, [...(keyed.get(st) ?? []), a])
+  }
+  for (const [st, by] of keyed) out.push({ ...stacks.view(st, by.map((a) => a.name).join(', '), by[0].id), agents: by.map((a) => a.id) })
+  return out
+}
+
+// The agents whose own sign in Lunchbox can open. Antigravity on a Gemini API key has none.
+const logins = () => stacks.logins(engine.agents.filter((a) => a.found && !(a.id === 'antigravity' && agyKeyMode())).map((a) => a.id))
+
+// An agent marked out because every account was at its limit is back once one can work again.
+function freed(stack: string) {
+  if (!stacks.alive(stack)) return
+  const back = engine.agents.filter((a) => stackOf(a.id) === stack && store.spent[a.id])
+  if (!back.length) return
+  for (const a of back) delete store.spent[a.id]
+  store.saveState()
+  emit('ledger', engine.ledger())
+}
+
+// How full an account's plan is. A full one rests until its window resets, before a turn has to
+// find out; one that has room again is back at once.
+function gauge(agent: string, id: string, l: PlanLimits) {
+  const stack = `login:${agent}`
+  const model = store.settings.models[agent]
+  stacks.note(stack, id, pressure(l, model))
+  if (stacks.size(stack) < 2) return
+  const full = fullWindows(l, model)
+  if (full.length || l.reached) stacks.cool({ stack, id }, full.length ? Math.max(...full.map((w) => w.resets!)) : Date.now() + 3600e3, undefined, true)
+  else if (l.windows.length && !l.error) stacks.thaw(stack, id)
+}
+
+// Who each login is and how full its plan is, for every account the router can choose.
+async function readSeats() {
+  const found = new Set(engine.agents.filter((a) => a.found).map((a) => a.id))
+  for (const s of stackList()) if (s.kind === 'key' && s.accounts.length > 1) stacks.orgs(s.id).catch(() => {})
+  const reading = store.settings.planLimits !== false && process.env.LB_PLAN_LIMITS !== 'off'
+  // Every account at once: one slow tool never holds up the rest.
+  await Promise.all([
+    ...Object.keys(LOGINS).filter((id) => found.has(id)).map((id) => stacks.check(`login:${id}`, 'main', true)),
+    ...stacks.homes().filter((h) => found.has(h.agent)).map(async (h) => {
+      if (!(await stacks.check(h.stack, h.id, true)) || !reading) return
+      const l = await accountLimits(h.agent, h.home).catch(() => null)
+      if (l) gauge(h.agent, h.id, l)
+    }),
+  ])
+  // An account can come back by itself, or from a sign in outside Lunchbox.
+  const list = stackList()
+  for (const s of list) if (stacks.size(s.id) > 1) freed(s.id)
+  emit('stacks', list)
+  emit('logins', logins())
+}

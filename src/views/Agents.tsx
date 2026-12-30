@@ -5,6 +5,7 @@ import { clock, desk, money, reason, reload, tokens, unavailable, useApp } from 
 import { addOpenCode, ConnectorSheet, hasOpenCode, OPENCODE_INSTALL, openCodeFound, removeConnector } from './Connect'
 import type { Connector } from '../../shared/types'
 import { INSTALL } from '../lib/install'
+import { SignIn, useLogin } from '../ui/SignIn'
 
 const GROUPS: { via: AgentInfo['via'][]; title: string; line: string }[] = [
   { via: ['cli'], title: 'On this computer', line: 'Command line agents with their own login and plan. Lunchbox runs the real tool.' },
@@ -86,7 +87,9 @@ function AgentRow({ a, i, open, toggle, say, extra }: { a: AgentInfo; i: number;
     const t = setTimeout(() => setShown(false), 200)
     return () => clearTimeout(t)
   }, [open])
-  const state = !a.found ? (a.via === 'api' ? 'No key' : a.note ? 'Does not start' : 'Not installed') : s && !s.running ? 'Not running' : s && !a.ready ? 'No chat model' : why ? 'Unavailable' : 'Ready'
+  const login = useLogin(a.id)
+  const out = a.found && login?.signedIn === false
+  const state = !a.found ? (a.via === 'api' ? 'No key' : a.note ? 'Does not start' : 'Not installed') : s && !s.running ? 'Not running' : s && !a.ready ? 'No chat model' : why ? 'Unavailable' : out ? 'Not signed in' : 'Ready'
   return (
     <div className={`agent${open ? ' open' : ''}${a.found ? '' : ' missing'}`} style={{ '--i': i } as CSSProperties}>
       <button className="agenthead" onClick={toggle} aria-expanded={open}>
@@ -95,13 +98,14 @@ function AgentRow({ a, i, open, toggle, say, extra }: { a: AgentInfo; i: number;
         <span className="grow agood">{why && a.found ? why : a.good}</span>
         <span className="aleft">
           {budget > 0 ? <Meter value={Math.max(0, 1 - (today?.cost ?? 0) / budget)} cells={14} tone={(today?.cost ?? 0) > budget * 0.75 ? 'warn' : undefined} /> : null}
-          <span>{today ? `${tokens(today.input + today.output + today.cached)} today${today.cost ? `, ${money(today.cost)}` : ''}` : state}</span>
+          <span>{today && !out ? `${tokens(today.input + today.output + today.cached)} today${today.cost ? `, ${money(today.cost)}` : ''}` : state}</span>
         </span>
       </button>
       {(open || shown) && (
         <div className={`agentfold${open ? '' : ' closing'}`}><div><div className="agentbody">
           {a.note && !(a.id === 'antigravity' && a.found) && <p className="anote">{a.note}</p>}
           {a.setup && <LocalSetupBox a={a} say={say} />}
+          {a.found && login && <div className="signfield"><span>Login</span><SignIn agent={a.id} swap /></div>}
           {!a.found && a.via === 'cli' && !a.note && <InstallBox a={a} />}
           {a.via === 'api' && PROVIDER[a.id] && <KeyField a={a} say={say} />}
           {a.id === 'antigravity' && a.found && <AgyKey a={a} say={say} />}
@@ -145,7 +149,7 @@ function InstallBox({ a }: { a: AgentInfo }) {
   const copy = () => { navigator.clipboard.writeText(how.cmd!); setCopied(true); setTimeout(() => setCopied(false), 1400) }
   return (
     <div className="localbox">
-      <p>{a.name} is not on this computer yet. {a.id === 'antigravity' ? 'Run this in a terminal and press Check again. Lunchbox then sets it up with a Gemini API key.' : how.cmd ? 'Run this in a terminal, sign in there once, and press Check again.' : 'Install it, sign in once, and press Check again.'}</p>
+      <p>{a.name} is not on this computer yet. {how.cmd ? 'Run this in a terminal and press Check again. Then you can sign in from here.' : 'Install it and press Check again. Then you can sign in from here.'}</p>
       <div className="row">
         {how.cmd && <button className="installcmd" onClick={copy} title="Copy">{copied ? 'copied' : `$ ${how.cmd}`}</button>}
         <a className="hint" href={how.url} target="_blank" rel="noreferrer">{site}</a>
@@ -191,31 +195,46 @@ function KeyField({ a, say }: { a: AgentInfo; say: (t: string) => void }) {
   )
 }
 
-// Antigravity runs here only on a Gemini API key: Google suspends accounts whose Google login is
-// driven by another app. The key is the one Gemini API uses, and agy has to be told to use it.
+// Antigravity runs on the Google account agy is signed in to, through agy's own ACP server. A
+// Gemini API key is the other way, for people without a Google AI plan or who want to pay per use.
 function AgyKey({ a, say }: { a: AgentInfo; say: (t: string) => void }) {
   const [mode, setMode] = useState<{ keyMode: boolean; hasKey: boolean } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [keyed, setKeyed] = useState(false)
   useEffect(() => { desk.call('agents:agy-mode').then(setMode, () => {}) }, [a.ready, a.note])
   if (!mode) return null
-  const switchOver = async () => {
+  const change = async (to: 'key' | 'login') => {
     setBusy(true)
     try {
-      setMode(await desk.call('agents:agy-key'))
-      say('Antigravity now runs on your Gemini API key')
+      setMode(await desk.call(to === 'key' ? 'agents:agy-key' : 'agents:agy-login'))
+      say(to === 'key' ? 'Antigravity now runs on your Gemini API key' : 'Antigravity now runs on your Google account')
       await reload.agents()
     } catch (e) { say(reason(e)) } finally { setBusy(false) }
   }
-  return (
+  if (mode.keyMode) return (
     <div className="agykey">
       <KeyField a={a} say={say} />
-      {!mode.keyMode && (
-        <div className="row">
-          <span className="hint grow">Switching tells Antigravity to use this key instead of your Google account, in your terminal as well. Usage goes to the key, which has a free tier. Your previous settings are kept in a backup file.</span>
-          <button className="btn small" disabled={!mode.hasKey || busy} onClick={switchOver} title={mode.hasKey ? undefined : 'Save a key first'}>{busy ? <Loader size={10} /> : 'Use the key'}</button>
-        </div>
+      <div className="row">
+        <span className="hint grow">Antigravity runs on your Gemini API key, here and in your terminal.</span>
+        <button className="btn small quiet" disabled={busy} onClick={() => change('login')}>{busy ? <Loader size={10} /> : 'Use my Google account'}</button>
+      </div>
+    </div>
+  )
+  return (
+    <div className="agykey">
+      <div className="row">
+        <span className="hint grow">Runs on the Google account you signed in to agy with, and on that plan’s models.</span>
+        {!keyed && <button className="btn small quiet" onClick={() => setKeyed(true)}>Use an API key</button>}
+      </div>
+      {keyed && (
+        <>
+          <KeyField a={a} say={say} />
+          <div className="row">
+            <span className="hint grow">Switching tells Antigravity to use this key instead of your Google account, in your terminal as well. Usage goes to the key, which has a free tier. Your previous settings are kept in a backup file.</span>
+            <button className="btn small" disabled={!mode.hasKey || busy} onClick={() => change('key')} title={mode.hasKey ? undefined : 'Save a key first'}>{busy ? <Loader size={10} /> : 'Use the key'}</button>
+          </div>
+        </>
       )}
-      {mode.keyMode && <span className="hint">Antigravity runs on a Gemini API key. To go back to your Google account in the terminal, remove modelProvider from {'~/.gemini/antigravity-cli/settings.json'}.</span>}
     </div>
   )
 }

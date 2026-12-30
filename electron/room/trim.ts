@@ -67,6 +67,8 @@ function verb(part: string) {
 // prints content. A pipe into grep or tail is the agent already choosing what it wants to see.
 export function logs(command: string) {
   if (/<<|\bexit\b|&\s*$|\bwait\b|\$\(|`/.test(command)) return false
+  // Stopping at the first failure would also stop the shell before it hands over the output.
+  if (/\bset\s+-\w*e|\berrexit\b/.test(command)) return false
   const parts = command.split(/&&|\|\||;|\n/).map(verb).filter(Boolean)
   let found = false
   for (const p of parts) {

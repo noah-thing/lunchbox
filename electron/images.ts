@@ -20,11 +20,12 @@ export function target(root: string, prompt: string, asked?: string) {
 }
 
 export async function openaiImage(key: string, prompt: string, path: string, size = '1024x1024', signal?: AbortSignal) {
+  const format = /\.jpe?g$/i.test(path) ? 'jpeg' : /\.webp$/i.test(path) ? 'webp' : 'png'
   const res = await fetch('https://api.openai.com/v1/images/generations', {
     method: 'POST',
     signal,
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: 'gpt-image-1', prompt, size: SIZES.has(size) ? size : '1024x1024', n: 1 }),
+    body: JSON.stringify({ model: 'gpt-image-2.5-flare', prompt, size: SIZES.has(size) ? size : '1024x1024', output_format: format, n: 1 }),
   })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body.error?.message ?? `OpenAI images returned ${res.status}`)
@@ -33,7 +34,7 @@ export async function openaiImage(key: string, prompt: string, path: string, siz
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, Buffer.from(b64, 'base64'))
   const u = body.usage ?? {}
-  // gpt-image-1: $5 per million text input tokens, $40 per million image output tokens.
-  const usage: Usage = { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cached: 0, cost: (u.input_tokens ?? 0) * 5e-6 + (u.output_tokens ?? 0) * 40e-6 }
+  // $5 per million text input tokens, $30 per million image output tokens.
+  const usage: Usage = { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cached: 0, cost: (u.input_tokens ?? 0) * 5e-6 + (u.output_tokens ?? 0) * 30e-6 }
   return usage
 }

@@ -95,7 +95,9 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
   const skills = useApp((s) => s.skills)
   const settings = useApp((s) => s.settings)
   const env = useApp((s) => s.env)
-  const usable = agents.filter((a) => !unavailable(a)).sort((a, b) => Number(b.tools) - Number(a.tools)).map((a) => a.id)
+  const logins = useApp((s) => s.logins)
+  const locked = (id: string) => Number(logins.find((l) => l.agent === id)?.signedIn === false)
+  const usable = agents.filter((a) => !unavailable(a)).sort((a, b) => locked(a.id) - locked(b.id) || Number(b.tools) - Number(a.tools)).map((a) => a.id)
   // A playbook's crew is taken as far as those agents are set up here; with none of them, the usual crew.
   const [chosen, setChosen] = useState<string[] | null>(() => {
     if (skill && skill.crew.every((c) => usable.includes(c))) return skill.crew

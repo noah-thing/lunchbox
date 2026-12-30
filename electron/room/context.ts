@@ -85,7 +85,8 @@ export function line(e: Event, name: (id: string) => string): string | null {
     case 'you': return `Person: ${e.text}${e.files?.length ? `\n  [attached: ${e.files.join(', ')}. Read them before answering.]` : ''}`
     case 'say': return e.error && !e.text ? null : `${name(e.who)}: ${e.text}${acts(e.acts)}`
     case 'hands': return e.via === 'cli' ? `[${name(e.from)} started ${name(e.to)} from its own command line, outside the room${e.answer ? `. It printed: ${e.answer.slice(0, 800)}` : ''}]` : `${name(e.to)}, answering ${name(e.from)} ("${e.ask}"): ${e.answer}${acts(e.acts)}`
-    case 'wall': return `[${name(e.from)} stopped (${e.reason}); ${e.to ? `${name(e.to)} took over` : 'nobody could take over'}]`
+    // Changing accounts changes nothing about who is doing the work.
+    case 'wall': return e.seats ? null : `[${name(e.from)} stopped (${e.reason}); ${e.to ? `${name(e.to)} took over` : 'nobody could take over'}]`
     case 'run': return `[${e.who === 'you' ? 'Person' : name(e.who)} ran \`${e.command}\`, ${e.code === null ? e.how : `exit ${e.code}`}]${e.out ? `\n${e.out.slice(-800)}` : ''}`
     case 'image': return `[${name(e.by)} made an image for ${name(e.for)}, saved as ${e.path}: ${e.prompt.slice(0, 200)}]`
     case 'joined': return `[${name(e.by)} brought in ${name(e.who)} for: ${e.task}]`

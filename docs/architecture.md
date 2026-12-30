@@ -13,6 +13,7 @@ electron/
   policy.ts         what each access mode lets a command do
   shell.ts          `!` commands and proof checks
   limits.ts         plan windows read from each provider
+  stack.ts          several accounts behind one agent, and which one takes a turn
   tally.ts          token and cost totals from each tool's own logs
   local.ts          Ollama, LM Studio and llama.cpp: find, start, download
   agents/           one parser per stream format, CLI and HTTP runners

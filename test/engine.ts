@@ -851,3 +851,278 @@ test('room: an agent cannot quietly run another agent\'s command line', { skip: 
   assert.ok(hand.inside, 'shown inside the turn that ran it')
   store.flush()
 })
+
+// Two Codex accounts in a stack: the main one is at its limit, so the second carries the turn in
+// the same room, and Codex itself is not marked out while an account has room.
+test('stacks: an account at its limit hands the turn to the next account, not another agent', { skip: process.platform === 'win32' }, async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const root = mkdtempSync(join(tmpdir(), 'lunchbox-stack-'))
+  const bin = join(root, 'bin')
+  const agent = join(process.cwd(), 'test', 'fake-agent.mjs')
+  chmodSync(agent, 0o755)
+  mkdirSync(bin)
+  for (const name of ['claude', 'codex']) symlinkSync(agent, join(bin, name))
+  process.env.LUNCHBOX_PATH = `${bin}:${process.env.PATH}`
+  process.env.FAKE_LOG = join(root, 'calls.jsonl')
+  const work = join(root, 'work-home')
+  mkdirSync(work)
+  process.env.FAKE_CODEX_HOME = work
+  try {
+    const { Store } = await import('../electron/store')
+    const { Engine } = await import('../electron/room/engine')
+    const { Stacks } = await import('../electron/stack')
+    const plain = { seal: (t: string) => t, open: (t: string) => t }
+    const store = new Store(join(root, 'data'), plain)
+    writeFileSync(join(store.dir, 'stacks.json'), JSON.stringify({ stacks: { 'login:codex': [{ id: 'w1', label: 'Work', home: work, added: 1 }] }, names: { 'login:codex': 'Personal' } }))
+    const stacks = new Stacks(store.dir, plain, (n) => store.keys()[n] ?? '')
+    const engine = new Engine(store, { emit: () => {}, notify: () => {}, packs: () => [] })
+    engine.stacks = stacks
+    await engine.refresh()
+    const room = engine.create({ crew: ['codex', 'claude'], workspace: root })
+    engine.send(room.id, 'Build the page', 'workspace')
+    await engine.idle(room.id)
+
+    const events = store.events(room.id)
+    const wall = events.find((e) => e.kind === 'wall') as Extract<Event, { kind: 'wall' }>
+    assert.equal(wall.from, 'codex')
+    assert.equal(wall.to, 'codex', 'Codex keeps the task')
+    assert.deepEqual(wall.seats, ['Personal', 'Work'])
+    const { markdown, replay } = await import('../electron/export')
+    for (const page of [markdown(store.room(room.id)!, events, (id) => id), replay(store.room(room.id)!, events, (id) => id)]) assert.ok(!/Personal|Work\b/.test(page), 'a shared room does not name the person’s accounts')
+    const said = events.filter((e) => e.kind === 'say') as Extract<Event, { kind: 'say' }>[]
+    assert.equal(said.at(-1)?.who, 'codex')
+    assert.match(said.at(-1)!.text, /second account/)
+    assert.equal(said.at(-1)!.seat, 'Work', 'the reply says which account answered')
+    assert.equal(store.spent.codex, undefined, 'Codex is not out while an account has room')
+    const meta = store.room(room.id)!
+    assert.equal(meta.seats?.codex, 'w1', 'the session is kept with the account it lives on')
+    assert.equal(meta.sessions.codex, 'thread-work')
+    const calls = readFileSync(process.env.FAKE_LOG!, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.name === 'codex')
+    assert.deepEqual(calls.map((c) => c.home ?? null), [null, work])
+    const view = stacks.view('login:codex', 'Codex')
+    assert.ok(view.accounts.find((a) => a.id === 'main')!.cooling! > Date.now(), 'the main account rests until it resets')
+    assert.equal(view.next, 'w1')
+
+    // The next message in the room stays on Work and resumes its session there.
+    engine.send(room.id, 'Now the footer', 'workspace')
+    await engine.idle(room.id)
+    const again = readFileSync(process.env.FAKE_LOG!, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => c.name === 'codex')
+    assert.equal(again.at(-1).home, work)
+    assert.ok(again.at(-1).args.includes('thread-work'), 'resumes on the account the session lives on')
+    engine.stopAll()
+  } finally {
+    delete process.env.FAKE_CODEX_HOME
+  }
+})
+
+// Four keys behind one API agent, each turned away its own way: too many requests, no credit left,
+// refused. The turn moves on each time, and only when no key is left does another agent get it.
+test('stacks: an API agent goes through its keys before another agent takes over', { skip: process.platform === 'win32' }, async () => {
+  const { createServer } = await import('node:http')
+  const { mkdirSync } = await import('node:fs')
+  const { resetPath } = await import('../electron/system')
+  const { useConnectors } = await import('../electron/agents/index')
+  const root = mkdtempSync(join(tmpdir(), 'lunchbox-keys-'))
+  const bin = join(root, 'bin')
+  mkdirSync(bin)
+  symlinkSync(join(process.cwd(), 'test', 'fake-agent.mjs'), join(bin, 'claude'))
+  process.env.LUNCHBOX_PATH = `${bin}:${process.env.PATH}`
+  resetPath()
+
+  const used: string[] = []
+  let dry = false
+  const server = createServer((req, res) => {
+    const key = String(req.headers.authorization).replace('Bearer ', '')
+    if (!req.url!.endsWith('/chat/completions')) return res.end(JSON.stringify({ data: [{ id: 'deep-1' }] }))
+    req.resume().on('end', () => {
+      used.push(key)
+      const no = (status: number, message: string, head = {}) => res.writeHead(status, { 'content-type': 'application/json', ...head }).end(JSON.stringify({ error: { message } }))
+      if (key === 'sk-main-000000') return no(429, 'Rate limit reached for this key', { 'retry-after': '1200' })
+      if (key === 'sk-poor-111111') return no(402, 'Insufficient Balance')
+      if (key === 'sk-dead-222222') return no(401, 'Invalid API key')
+      if (dry) return no(429, 'Too many requests', { 'retry-after': '600' })
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'The page is built.' } }] })}\n\n`)
+      res.end('data: [DONE]\n\n')
+    })
+  })
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok))
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`
+  try {
+    const { Store } = await import('../electron/store')
+    const { Engine } = await import('../electron/room/engine')
+    const { Stacks } = await import('../electron/stack')
+    const plain = { seal: (t: string) => t, open: (t: string) => t }
+    const store = new Store(join(root, 'data'), plain)
+    store.setKey('conn:deep', 'sk-main-000000')
+    store.saveSettings({ connectors: [{ id: 'deep', name: 'Deep', kind: 'openai', base, model: 'deep-1' }] })
+    useConnectors(store.settings.connectors)
+    const stacks = new Stacks(store.dir, plain, (n) => store.keys()[n] ?? '')
+    const stack = 'key:conn:deep'
+    for (const [label, key] of [['Poor', 'sk-poor-111111'], ['Dead', 'sk-dead-222222'], ['Work', 'sk-work-333333']]) stacks.addKey(stack, label, key)
+    stacks.setRule(stack, { mode: 'order' })
+    const engine = new Engine(store, { emit: () => {}, notify: () => {}, packs: () => [] })
+    engine.stacks = stacks
+    await engine.refresh()
+
+    const room = engine.create({ crew: ['deep', 'claude'], workspace: root })
+    engine.send(room.id, 'Build the page', 'workspace')
+    await engine.idle(room.id)
+    assert.deepEqual(used, ['sk-main-000000', 'sk-poor-111111', 'sk-dead-222222', 'sk-work-333333'])
+    let events = store.events(room.id)
+    const walls = events.filter((e) => e.kind === 'wall') as Extract<Event, { kind: 'wall' }>[]
+    assert.deepEqual(walls.map((w) => [w.to, w.seats?.join(' > ')]), [['deep', 'Main > Poor'], ['deep', 'Poor > Dead'], ['deep', 'Dead > Work']])
+    const said = events.filter((e) => e.kind === 'say' && e.text) as Extract<Event, { kind: 'say' }>[]
+    assert.deepEqual([said.length, said[0].who, said[0].seat, said[0].text], [1, 'deep', 'Work', 'The page is built.'])
+    assert.equal(store.spent.deep, undefined, 'the agent is not out')
+    assert.equal(store.health.deep, undefined)
+    const seat = (label: string) => stacks.view(stack, 'Deep').accounts.find((a) => a.label === label)!
+    assert.ok(Math.abs(seat('Main').cooling! - Date.now() - 1200e3) < 60e3, 'it rests for as long as the provider said')
+    assert.ok(seat('Poor').broken && seat('Dead').broken)
+
+    // The next message goes straight to the key that works, and once that is out Claude has it.
+    used.length = 0
+    dry = true
+    engine.send(room.id, 'Now the footer', 'workspace')
+    await engine.idle(room.id)
+    assert.deepEqual(used, ['sk-work-333333'])
+    events = store.events(room.id)
+    const over = events.filter((e) => e.kind === 'wall').at(-1) as Extract<Event, { kind: 'wall' }>
+    assert.deepEqual([over.from, over.to, over.seats], ['deep', 'claude', undefined])
+    assert.ok(store.spent.deep.until > Date.now(), 'now the agent is out')
+    assert.equal((events.filter((e) => e.kind === 'say').at(-1) as Extract<Event, { kind: 'say' }>).who, 'claude')
+    engine.stopAll()
+  } finally {
+    useConnectors([])
+    server.close()
+  }
+})
+
+// Claude Code signed out: the room says so instead of posting the tool's own "Please run /login",
+// the sign in runs from Lunchbox, and the same message goes through afterwards.
+test('sign in: a signed out agent can be signed in from the room and carry on', { skip: process.platform === 'win32' }, async () => {
+  const { mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+  const { resetPath } = await import('../electron/system')
+  const root = mkdtempSync(join(tmpdir(), 'lunchbox-signin-'))
+  const bin = join(root, 'bin')
+  const agent = join(process.cwd(), 'test', 'fake-agent.mjs')
+  chmodSync(agent, 0o755)
+  mkdirSync(bin)
+  for (const name of ['claude', 'codex', 'grok']) symlinkSync(agent, join(bin, name))
+  process.env.LUNCHBOX_PATH = `${bin}:${process.env.PATH}`
+  process.env.FAKE_LOG = join(root, 'calls.jsonl')
+  process.env.FAKE_LOGIN = root
+  resetPath()
+  const until = async (ok: () => unknown, what: string) => { for (let i = 0; i < 200; i++) { if (ok()) return; await new Promise((r) => setTimeout(r, 25)) } assert.fail(`never happened: ${what}`) }
+  try {
+    const { Store } = await import('../electron/store')
+    const { Engine } = await import('../electron/room/engine')
+    const { Stacks } = await import('../electron/stack')
+    const { signedOut } = await import('../shared/wall')
+    const plain = { seal: (t: string) => t, open: (t: string) => t }
+    const store = new Store(join(root, 'data'), plain)
+    const stacks = new Stacks(store.dir, plain, (n) => store.keys()[n] ?? '')
+    const engine = new Engine(store, { emit: () => {}, notify: () => {}, packs: () => [] })
+    engine.stacks = stacks
+    await engine.refresh()
+
+    const room = engine.create({ crew: ['claude'], workspace: root })
+    engine.send(room.id, 'Build the page', 'workspace')
+    await engine.idle(room.id)
+    let events = store.events(room.id)
+    const wall = events.find((e) => e.kind === 'wall') as Extract<Event, { kind: 'wall' }>
+    assert.ok(wall && signedOut(wall.from, wall.reason), JSON.stringify(events))
+    assert.ok(!events.some((e) => e.kind === 'say'), 'the tool’s own words are not posted as an answer')
+    assert.equal(store.spent.claude, undefined)
+    assert.equal(stacks.logins(['claude'])[0].signedIn, false)
+
+    // A refusal says so and leaves the way open to try again. Claude Code hears from the browser
+    // itself, so Lunchbox never asks for its code or passes one on.
+    const login = () => stacks.logins(['claude'])[0]
+    writeFileSync(join(root, 'refuse'), '')
+    await stacks.signIn('login:claude', 'main')
+    await until(() => login().signing?.error, 'the refusal')
+    assert.match(login().signing!.error!, /sign in was refused/)
+    assert.ok(!login().signing!.code && !login().signing!.url)
+    assert.throws(() => stacks.code('login:claude', 'good-code'), /No sign in is waiting/)
+    rmSync(join(root, 'refuse'))
+    await stacks.signIn('login:claude', 'main')
+    await until(() => login().signedIn && !login().signing, 'the sign in')
+    assert.ok(login().since! > wall.at)
+    assert.equal(login().who, 'me@example.com')
+
+    engine.again(room.id, wall.id, 'workspace')
+    await engine.idle(room.id)
+    events = store.events(room.id)
+    const said = events.filter((e) => e.kind === 'say') as Extract<Event, { kind: 'say' }>[]
+    assert.ok(said.length && said.every((e) => e.who === 'claude' && !e.error), JSON.stringify(said))
+    assert.equal(events.filter((e) => e.kind === 'you').length, 1, 'nobody had to type it again')
+
+    // Codex signed out too: it is stopped at its first refusal, and Claude takes the work over.
+    const two = engine.create({ crew: ['codex', 'claude'], workspace: root })
+    engine.send(two.id, 'Build the footer', 'workspace')
+    await engine.idle(two.id)
+    const over = store.events(two.id).find((e) => e.kind === 'wall') as Extract<Event, { kind: 'wall' }>
+    assert.ok(signedOut('codex', over.reason), over.reason)
+    assert.equal(over.to, 'claude')
+
+    // Giving up on signing an account in again keeps it; giving up on a new one takes it away.
+    const work = await stacks.addLogin('claude', 'Work')
+    await until(() => stacks.view('login:claude', 'Claude').accounts.find((a) => a.id === work)?.signedIn, 'Work signed in')
+    await stacks.signIn('login:claude', work)
+    stacks.cancel('login:claude')
+    assert.ok(stacks.seats('login:claude', true).some((s) => s.id === work), 'the account that was there stays')
+    const third = await stacks.addLogin('claude', 'Third')
+    stacks.cancel('login:claude')
+    assert.ok(!stacks.seats('login:claude', true).some((s) => s.id === third))
+
+    // Someone else signs in on the main account: the last one's limit does not follow them.
+    stacks.cool({ stack: 'login:claude', id: 'main' }, Date.now() + 3600e3)
+    await stacks.check('login:claude', 'main', true)
+    assert.ok(stacks.view('login:claude', 'Claude').accounts[0].cooling, 'the same account keeps its limit')
+    process.env.FAKE_WHO = 'other@example.com'
+    await stacks.check('login:claude', 'main', true)
+    delete process.env.FAKE_WHO
+    assert.equal(login().who, 'other@example.com')
+    assert.equal(stacks.view('login:claude', 'Claude').accounts[0].cooling, undefined)
+
+    // A tool that shows a code in the browser gets it through the field.
+    const grok = () => stacks.logins(['grok'])[0]
+    await stacks.signIn('login:grok', 'main')
+    await until(() => grok().signing?.code, 'the code field')
+    assert.match(grok().signing!.url!, /^https:\/\/grok\.example/)
+    stacks.code('login:grok', 'wrong')
+    await until(() => grok().signing?.error, 'the wrong code')
+    assert.match(grok().signing!.error!, /code is not valid/)
+    await stacks.signIn('login:grok', 'main')
+    await until(() => grok().signing?.code, 'the code field again')
+    stacks.code('login:grok', ' good-code ')
+    await until(() => grok().signedIn && !grok().signing, 'Grok signed in')
+    engine.stopAll()
+    stacks.stopAll()
+  } finally {
+    delete process.env.FAKE_LOGIN
+  }
+})
+
+// Renamed files come back under one name, and a file that outgrew the checkpoints is left alone.
+test('checkpoints: a rewind undoes a rename and never loses a file that grew', { skip: process.platform === 'win32' }, async () => {
+  const { mkdirSync, readdirSync, renameSync, statSync, truncateSync, writeFileSync } = await import('node:fs')
+  const { Snapshots } = await import('../electron/snap')
+  const root = mkdtempSync(join(tmpdir(), 'lunchbox-rewind-'))
+  const work = join(root, 'work')
+  mkdirSync(work)
+  writeFileSync(join(work, 'Button.tsx'), 'export const Button = () => null\n'.repeat(20))
+  writeFileSync(join(work, 'data.db'), 'small')
+  const snaps = new Snapshots(join(root, 'snaps'))
+  const first = await snaps.take(work, 'first')
+  renameSync(join(work, 'Button.tsx'), join(work, 'Knapp å.tsx'))
+  truncateSync(join(work, 'data.db'), 26 << 20)
+  const r = await snaps.restore(work, first!.ref)
+  assert.deepEqual(readdirSync(work).sort(), ['Button.tsx', 'data.db'])
+  assert.equal(r.removed, 1)
+  assert.deepEqual(r.kept, ['data.db'])
+  assert.equal(statSync(join(work, 'data.db')).size, 26 << 20)
+  await snaps.restore(work, r.undo)
+  assert.deepEqual(readdirSync(work).sort(), ['Knapp å.tsx', 'data.db'])
+})
