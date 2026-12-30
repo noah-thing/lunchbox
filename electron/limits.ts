@@ -1,27 +1,79 @@
-import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { closeSync, fstatSync, openSync, readFileSync, readdirSync, readSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { PlanLimits, PlanWindow, Usage } from '../shared/types'
 import type { Store } from './store'
-import { env, launch, which } from './system'
+import { env, launch, stop, which } from './system'
 import { planWindows } from './agents/parse'
 import { snapshots, tallied, update, used as usedSince, type Tally } from './tally'
 
-// Plan limits as each provider reports them for the login its CLI already has: how much of the
-// five hour window and the week is used, and when each resets. Tokens only go to the provider
-// that issued them. Providers report percentages, not token totals, so the total per window is
-// measured: Lunchbox counts the tokens its own turns use while the percentage climbs.
+// Plan limits as each tool reports them: how much of the five hour window and the week is used,
+// and when each resets. Lunchbox never uses a login itself. It reads what the tools write down, or
+// asks the tool, which asks its own provider. Providers report percentages, not token totals, so
+// the total per window is measured: Lunchbox counts the tokens its own turns use while the
+// percentage climbs.
 
 const HOUR = 3600e3
 const codexHome = () => process.env.CODEX_HOME ?? join(homedir(), '.codex')
 const grokHome = () => process.env.GROK_HOME ?? join(homedir(), '.grok')
 const read = (p: string) => { try { return readFileSync(p, 'utf8') } catch { return '' } }
 const json = <T>(p: string): T | null => { try { return JSON.parse(read(p)) as T } catch { return null } }
-const get = async (url: string, headers: Record<string, string>, body?: unknown) => {
-  const res = await fetch(url, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(8000) })
-  if (!res.ok) throw Object.assign(new Error(`${res.status}`), { status: res.status })
-  return res.json()
+
+// The tools have to look a reading up, so they are asked this often at most, and sooner only after
+// a turn of their own or when the person asks.
+const EVERY = 15 * 60e3
+const SOON = 2 * 60e3
+// next is when the first window in the answer resets, which makes the answer old before its time.
+const asked = new Map<string, { at: number; next: number; plan: Promise<PlanLimits | null> }>()
+// who is the account signed in, since another one can sign in to the same folder.
+async function ask(dir: string, who: string | undefined, gap: number, how: () => Promise<PlanLimits | null>) {
+  const key = `${dir}\n${who ?? ''}`
+  let q = asked.get(key)
+  if (!q || Date.now() - q.at >= gap || Date.now() > q.next) {
+    const before = q?.plan
+    const now = { at: Date.now(), next: Infinity, plan: how().catch(() => null).then(async (p) => p ?? (await before) ?? null) }
+    asked.set(key, (q = now))
+    now.plan.then((p) => { now.next = Math.min(...(p?.windows ?? []).map((w) => w.resets ?? 0).filter((t) => t > now.at)) })
+  }
+  const plan = await q.plan
+  return plan && { ...plan, windows: current(plan.windows) }
 }
+// A window that has reset since it was read says nothing about now.
+const current = (windows: PlanWindow[]) => windows.filter((w) => !w.resets || w.resets > Date.now())
+
+// One question to a tool that answers other programs over its standard input and output.
+async function rpc(bin: string, args: string[], vars: Record<string, string>, unset: string[], hello: object, method: string, params?: object, ready?: string): Promise<any> {
+  const path = await which(bin)
+  if (!path) return null
+  const e: NodeJS.ProcessEnv = await env(vars)
+  for (const k of unset) delete e[k]
+  return new Promise((done) => {
+    const child = launch(path, args, { env: e, cwd: tmpdir(), stdio: ['pipe', 'pipe', 'ignore'] })
+    let over = false
+    const end = (v: unknown) => { if (over) return; over = true; clearTimeout(timer); done(v); stop(child) }
+    const timer = setTimeout(() => end(null), 20000)
+    const send = (o: object) => child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n')
+    child.stdin?.on('error', () => {})
+    child.on('error', () => end(null))
+    child.on('close', () => end(null))
+    let buf = ''
+    child.stdout?.setEncoding('utf8').on('data', (d: string) => {
+      buf += d
+      for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
+        let m: { id?: number; result?: unknown; error?: unknown } | null = null
+        try { m = JSON.parse(buf.slice(0, i)) } catch {}
+        if (m?.id === 1 && m.result) {
+          if (ready) send({ method: ready })
+          send({ id: 2, method, params })
+        } else if (m?.id === 1 || m?.id === 2) end(m.result ?? null)
+      }
+    })
+    send({ id: 1, method: 'initialize', params: hello })
+  })
+}
+// Who is asking, said plainly.
+export const me = { name: 'lunchbox', title: 'Lunchbox', version: '0' }
+
 const span = (seconds: number) => (seconds >= 6 * 86400 ? 'Week' : seconds >= 86400 ? `${Math.round(seconds / 86400)} days` : `${Math.round(seconds / 3600)} hours`)
 
 // Claude's windows as Lunchbox last saw them in a turn, per config folder ('' for the person's own).
@@ -32,12 +84,10 @@ export function observe(dir: string | undefined, windows: PlanWindow[]) {
 
 const planOf = (tier: string, kind?: string) => (/max_20x/.test(tier) ? 'Max 20x' : /max_5x/.test(tier) ? 'Max 5x' : kind ? kind.replace(/^\w/, (c) => c.toUpperCase()) : undefined)
 
-// On a Mac, Claude Code's login sits in the keychain, and Claude Code rewrites that item each time
-// it renews the login, which drops any "Always Allow" and asked the person for their password
-// again and again. So Lunchbox never reads it there. Claude Code reports the plan's windows in
-// every turn Lunchbox runs, and keeps the last ones it fetched in its own settings file; the newer
-// of the two is shown, marked as old when it is.
-function claudeSeen(dir?: string): PlanLimits {
+// Anthropic does not let other apps use a Claude login, so Lunchbox never reads it. Claude Code
+// reports the plan's windows in every turn Lunchbox runs, and keeps the last ones it fetched in its
+// own settings file; the newer of the two is shown, marked as old when it is.
+function claude(dir?: string): PlanLimits {
   const conf = json<{ cachedUsageUtilization?: { fetchedAtMs?: number; utilization?: Record<string, never> }; oauthAccount?: { organizationRateLimitTier?: string; billingType?: string } }>(
     dir ? join(dir, '.claude.json') : process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json'))
   const plan = planOf(String(conf?.oauthAccount?.organizationRateLimitTier ?? ''))
@@ -46,122 +96,100 @@ function claudeSeen(dir?: string): PlanLimits {
   const mine = seen.get(dir ?? '')
   const best = [mine, fromFile].filter((x): x is { at: number; windows: PlanWindow[] } => !!x && x.windows.length > 0).sort((a, b) => b.at - a.at)[0]
   if (!best) return { agent: 'claude', plan, windows: [], at: Date.now(), error: conf?.oauthAccount ? 'Shows after Claude’s next turn' : 'Not signed in to a Claude plan' }
-  // A window that has reset since the reading says nothing about now, so it is left out rather
-  // than shown as empty.
-  const windows = best.windows.filter((w) => !w.resets || w.resets > Date.now())
+  const windows = current(best.windows)
   if (!windows.length) return { agent: 'claude', plan, windows: [], at: Date.now(), error: 'Shows after Claude’s next turn' }
   return { agent: 'claude', plan, windows, at: best.at, stale: Date.now() - best.at > 15 * 60e3 }
 }
 
-async function claude(dir?: string): Promise<PlanLimits> {
-  if (process.platform === 'darwin') return claudeSeen(dir)
-  const raw = read(join(dir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), '.credentials.json'))
-  const auth = (() => { try { return JSON.parse(raw).claudeAiOauth } catch { return null } })()
-  if (!auth?.accessToken) return { agent: 'claude', windows: [], at: Date.now(), error: 'Not signed in to a Claude plan' }
-  const plan = planOf(String(auth.rateLimitTier ?? ''), auth.subscriptionType ? String(auth.subscriptionType) : undefined)
-  try {
-    const u = await get('https://api.anthropic.com/api/oauth/usage', { authorization: `Bearer ${auth.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20', 'user-agent': 'lunchbox' })
-    const windows: PlanWindow[] = []
-    const add = (id: string, label: string, w?: { utilization?: number; resets_at?: string } | null) => {
-      if (w && typeof w.utilization === 'number') windows.push({ id, label, used: w.utilization / 100, resets: w.resets_at ? Date.parse(w.resets_at) : undefined })
-    }
-    add('5h', '5 hours', u.five_hour)
-    add('week', 'Week', u.seven_day)
-    add('week-opus', 'Week, Opus', u.seven_day_opus)
-    add('week-sonnet', 'Week, Sonnet', u.seven_day_sonnet)
-    return { agent: 'claude', plan, windows, at: Date.now() }
-  } catch (e) {
-    const status = (e as { status?: number }).status
-    return { agent: 'claude', plan, windows: [], at: Date.now(), error: status === 401 ? 'The login expired. It renews the next time Claude Code runs.' : status === 429 ? 'Anthropic asked to wait before reading usage again' : 'Could not reach Anthropic' }
-  }
-}
-
-async function codex(home = codexHome()): Promise<PlanLimits> {
-  const auth = json<{ tokens?: { access_token?: string; account_id?: string } }>(join(home, 'auth.json'))
-  const token = auth?.tokens?.access_token
-  if (!token) return { agent: 'codex', windows: [], at: Date.now(), error: 'Signed in with an API key, which is billed per token and has no plan window' }
-  const windows = (r: { primary_window?: Raw; secondary_window?: Raw } | undefined): PlanWindow[] =>
-    [r?.primary_window, r?.secondary_window].filter((w): w is Raw => !!w).map((w) => ({
-      id: w.limit_window_seconds >= 6 * 86400 ? 'week' : '5h', label: span(w.limit_window_seconds), used: w.used_percent / 100, resets: w.reset_at * 1000,
+type CodexWindow = { usedPercent: number; windowDurationMins: number | null; resetsAt: number | null }
+async function codex(home?: string, gap = EVERY): Promise<PlanLimits> {
+  const dir = home ?? codexHome()
+  const tokens = json<{ tokens?: { access_token?: string; account_id?: string } }>(join(dir, 'auth.json'))?.tokens
+  if (!tokens?.access_token) return { agent: 'codex', windows: [], at: Date.now(), error: 'Signed in with an API key, which is billed per token and has no plan window' }
+  const logged = fromLogs(dir)
+  // A turn of its own a moment ago says as much as asking would.
+  if (logged && Date.now() - logged.at < gap) return logged
+  const told = await ask(dir, tokens.account_id, gap, async () => {
+    const r = (await rpc('codex', ['app-server'], home ? { CODEX_HOME: home } : {}, home ? ['OPENAI_API_KEY', 'CODEX_API_KEY'] : [], { clientInfo: me }, 'account/rateLimits/read', { excludeResetCreditDetails: true }, 'initialized'))?.rateLimits
+    if (!r) return null
+    const windows = [r.primary, r.secondary].filter((w: CodexWindow | null): w is CodexWindow => !!w?.windowDurationMins).map((w) => ({
+      id: w.windowDurationMins! >= 6 * 1440 ? 'week' : '5h', label: span(w.windowDurationMins! * 60), used: w.usedPercent / 100, resets: w.resetsAt ? w.resetsAt * 1000 : undefined,
     }))
-  type Raw = { used_percent: number; limit_window_seconds: number; reset_at: number }
-  try {
-    const u = await get('https://chatgpt.com/backend-api/wham/usage', { authorization: `Bearer ${token}`, 'chatgpt-account-id': auth?.tokens?.account_id ?? '', 'user-agent': 'codex_cli_rs' })
-    return { agent: 'codex', plan: u.plan_type ? String(u.plan_type).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined, windows: windows(u.rate_limit), at: Date.now(), reached: !!u.rate_limit?.limit_reached }
-  } catch {
-    return fromRollouts(home)
-  }
+    return { agent: 'codex', plan: cap(r.planType), windows, at: Date.now(), reached: !!r.rateLimitReachedType }
+  })
+  const best = [logged, told].filter((x): x is PlanLimits => !!x?.windows.length).sort((a, b) => b.at - a.at)[0]
+  return best ? { ...best, stale: Date.now() - best.at > 2 * EVERY } : { agent: 'codex', windows: [], at: Date.now(), error: 'Shows after Codex’s next turn' }
 }
+const cap = (s: unknown) => (s ? String(s).replace(/^\w/, (c) => c.toUpperCase()) : undefined)
 
-// Codex writes its limits into every session log, so the last run is the fallback when the
-// usage endpoint cannot be reached.
-function fromRollouts(home = codexHome()): PlanLimits {
+// Codex writes its limits into every session log, so the newest one tells without asking anyone.
+// Logs do not say whose they are, so those from before the login last changed are left alone.
+function fromLogs(home: string): PlanLimits | null {
   const root = join(home, 'sessions')
+  let since = 0
+  try { since = statSync(join(home, 'auth.json')).mtimeMs } catch {}
   const files: { path: string; at: number }[] = []
   const walk = (dir: string, depth: number) => {
     for (const name of (() => { try { return readdirSync(dir) } catch { return [] } })()) {
       const p = join(dir, name)
       if (depth < 3) walk(p, depth + 1)
-      else if (name.endsWith('.jsonl')) files.push({ path: p, at: statSync(p).mtimeMs })
+      else if (name.endsWith('.jsonl')) try { files.push({ path: p, at: statSync(p).mtimeMs }) } catch {}
     }
   }
   walk(root, 0)
-  for (const f of files.sort((a, b) => b.at - a.at).slice(0, 20)) {
-    const line = read(f.path).split('\n').reverse().find((l) => l.includes('"rate_limits"'))
+  for (const f of files.filter((x) => x.at > since).sort((a, b) => b.at - a.at).slice(0, 5)) {
+    // Some calls are logged with a limit of another kind, or with none.
+    const line = tail(f.path).split('\n').reverse().find((l) => l.includes('"rate_limits"') && l.includes('"used_percent"') && !/"limit_id":\s*"(?!codex")/.test(l) && l.endsWith('}'))
     if (!line) continue
-    const r = (() => { try { return JSON.parse(line).payload?.rate_limits } catch { return null } })()
+    const o = (() => { try { return JSON.parse(line) } catch { return null } })()
+    const r = o?.payload?.rate_limits
     if (!r) continue
     const w = (x: { used_percent: number; window_minutes: number; resets_at: number } | undefined, id: string): PlanWindow | null =>
       x ? { id, label: span(x.window_minutes * 60), used: x.used_percent / 100, resets: x.resets_at * 1000 } : null
-    return {
-      agent: 'codex', plan: r.plan_type ? String(r.plan_type).replace(/^\w/, (c: string) => c.toUpperCase()) : undefined,
-      windows: [w(r.primary, '5h'), w(r.secondary, 'week')].filter((x): x is PlanWindow => !!x), at: f.at, stale: true,
-    }
+    const at = Date.parse(o.timestamp) || f.at
+    const windows = current([w(r.primary, '5h'), w(r.secondary, 'week')].filter((x): x is PlanWindow => !!x))
+    if (windows.length && at > since) return { agent: 'codex', plan: cap(r.plan_type), windows, at }
   }
-  return { agent: 'codex', windows: [], at: Date.now(), error: 'Could not reach OpenAI' }
+  return null
 }
 
-// Grok Build bills from one weekly credit pool shared with Grok's other products. Its login
-// renews itself whenever Grok runs; `grok models` is the cheapest run, it uses no credits.
-async function grok(home = grokHome()): Promise<PlanLimits> {
-  const path = join(home, 'auth.json')
-  const entry = () => Object.values(json<Record<string, { key?: string; expires_at?: string }>>(path) ?? {})[0]
-  let auth = entry()
-  if (!auth?.key) return { agent: 'grok', windows: [], at: Date.now(), error: 'Not signed in to Grok' }
-  if (!auth.expires_at || Date.parse(auth.expires_at) < Date.now() + 60e3) {
-    const bin = await which('grok')
-    // launch, not execFile: on Windows an npm installed CLI is a .cmd that only cmd.exe can start.
-    if (bin) await new Promise((ok) => {
-      // Renewing runs in the account's own folder, or it would renew the person's main login.
-      const child = launch(bin, ['models'], { env: { ...process.env, ...envCache, GROK_HOME: home }, stdio: 'ignore' })
-      const timer = setTimeout(() => { child.kill(); ok(null) }, 20000)
-      child.on('exit', () => { clearTimeout(timer); ok(null) })
-      child.on('error', () => { clearTimeout(timer); ok(null) })
-    })
-    auth = entry()
-  }
+// Session logs grow to many megabytes, and the last reading is at the end.
+function tail(path: string, most = 512 * 1024) {
+  let fd: number | undefined
   try {
-    const b = await get('https://cli-chat-proxy.grok.com/v1/billing?format=credits', { authorization: `Bearer ${auth?.key}`, 'x-grok-client-version': json<{ version?: string }>(join(grokHome(), 'version.json'))?.version ?? '1.0.0', 'user-agent': 'grok-shell' })
-    const c = b.config ?? {}
+    fd = openSync(path, 'r')
+    const size = fstatSync(fd).size
+    const b = Buffer.alloc(Math.min(size, most))
+    readSync(fd, b, 0, b.length, size - b.length)
+    return b.toString('utf8')
+  } catch { return '' } finally { if (fd !== undefined) closeSync(fd) }
+}
+
+// Grok Build bills from one weekly credit pool shared with Grok's other products.
+async function grok(home?: string, gap = EVERY): Promise<PlanLimits> {
+  const dir = home ?? grokHome()
+  const [who, login] = Object.entries(json<Record<string, { key?: string }>>(join(dir, 'auth.json')) ?? {})[0] ?? []
+  if (!login?.key) return { agent: 'grok', windows: [], at: Date.now(), error: 'Not signed in to Grok' }
+  const told = await ask(dir, who, gap, async () => {
+    const b = await rpc('grok', ['agent', 'stdio'], home ? { GROK_HOME: home } : {}, home ? ['XAI_API_KEY', 'GROK_API_KEY'] : [], { protocolVersion: 1, clientCapabilities: {}, clientInfo: me }, '_x.ai/billing', {})
+    const c = b?.config
+    if (!c) return null
     const build = (c.productUsage ?? []).find((p: { product?: string }) => p.product === 'GrokBuild')
     const period = c.currentPeriod ?? {}
     const label = String(period.type ?? '').includes('MONTH') ? 'Month' : 'Week'
     return {
-      agent: 'grok', at: Date.now(),
+      agent: 'grok', at: Date.now(), plan: b.subscription_tier ? String(b.subscription_tier) : undefined,
       windows: [{ id: label.toLowerCase(), label, used: (c.creditUsagePercent ?? 0) / 100, resets: period.end ? Date.parse(period.end) : undefined, share: build ? build.usagePercent / 100 : undefined, start: period.start ? Date.parse(period.start) : undefined }],
     }
-  } catch (e) {
-    return { agent: 'grok', windows: [], at: Date.now(), error: (e as { status?: number }).status === 401 ? 'Sign in to Grok again with grok login' : 'Could not reach xAI' }
-  }
+  })
+  return told?.windows.length ? { ...told, stale: Date.now() - told.at > 2 * EVERY } : { agent: 'grok', windows: [], at: Date.now(), error: 'Grok Build did not answer. If this stays, update it with grok update' }
 }
-let envCache: Record<string, string | undefined> = {}
-env().then((e) => { envCache = e })
 
-const READERS: Record<string, () => Promise<PlanLimits>> = { claude: () => claude(), codex: () => codex(), grok: () => grok() }
+const READERS: Record<string, (gap?: number) => PlanLimits | Promise<PlanLimits>> = { claude: () => claude(), codex: (gap) => codex(undefined, gap), grok: (gap) => grok(undefined, gap) }
 
 // The plan of one stacked account, read from its own login folder.
-export function accountLimits(agent: string, home: string) {
-  return agent === 'claude' ? claude(home) : agent === 'codex' ? codex(home) : agent === 'grok' ? grok(home) : Promise.resolve(null)
+export async function accountLimits(agent: string, home: string) {
+  return agent === 'claude' ? claude(home) : agent === 'codex' ? codex(home) : agent === 'grok' ? grok(home) : null
 }
 
 // What the router weighs: the window closest to full, and when it resets.
@@ -272,7 +300,7 @@ export class Limits {
 
   start() {
     this.poll()
-    // Often enough to catch the moment a percentage ticks up, which is where readings are sharpest.
+    // This reads files on this computer. What has to be asked for waits its own turn, see EVERY.
     this.timer = setInterval(() => this.poll(), 90e3)
   }
 
@@ -283,7 +311,7 @@ export class Limits {
 
   get() { return this.now }
 
-  async poll(only?: string) {
+  async poll(only?: string, gap?: number) {
     // Test runs use stand-in agents and must never read, or be gated by, the real plans on this computer.
     if (this.store.settings.planLimits === false || process.env.LB_PLAN_LIMITS === 'off' || this.busy) return
     this.busy = true
@@ -291,8 +319,8 @@ export class Limits {
       const ids = (only ? [only] : this.present()).filter((id) => READERS[id])
       let gated = false
       await Promise.all(ids.map(async (id) => {
-        let l = await READERS[id]().catch(() => null)
-        if (!l) return
+        let l: PlanLimits
+        try { l = await READERS[id](gap) } catch { return }
         // A refused or failed read keeps the last good numbers for half an hour, marked with their time.
         const prev = this.now[id]
         if (!l.windows.length && prev?.windows.length && Date.now() - prev.at < 30 * 60e3) l = { ...prev, stale: true }
@@ -347,7 +375,7 @@ export class Limits {
   turned(agent: string, _u: Usage) {
     if (!READERS[agent]) return
     clearTimeout(this.soon.get(agent))
-    this.soon.set(agent, setTimeout(() => this.poll(agent), 4000))
+    this.soon.set(agent, setTimeout(() => this.poll(agent, SOON), 4000))
   }
 
   // A full window takes the agent out of rotation until it resets, the same way a hit limit does.

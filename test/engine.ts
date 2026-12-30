@@ -998,6 +998,51 @@ test('stacks: an API agent goes through its keys before another agent takes over
   }
 })
 
+// Lunchbox never uses a login: the tool that owns it is asked, in the account's own folder, and not
+// again until a while has passed or its own log says more.
+test('limits: a plan is read from the tool itself, and seldom', { skip: process.platform === 'win32' }, async () => {
+  const { mkdirSync, utimesSync, writeFileSync } = await import('node:fs')
+  const { resetPath } = await import('../electron/system')
+  const { accountLimits } = await import('../electron/limits')
+  assert.ok(!/\bfetch\(|authorization/i.test(readFileSync(join(process.cwd(), 'electron/limits.ts'), 'utf8')), 'nothing here talks to a provider')
+  const root = mkdtempSync(join(tmpdir(), 'lunchbox-plans-'))
+  const bin = join(root, 'bin'), work = join(root, 'work'), x = join(root, 'x')
+  for (const d of [bin, work, x]) mkdirSync(d)
+  for (const name of ['codex', 'grok']) symlinkSync(join(process.cwd(), 'test', 'fake-agent.mjs'), join(bin, name))
+  writeFileSync(join(work, 'auth.json'), JSON.stringify({ tokens: { access_token: 'never-sent' } }))
+  writeFileSync(join(x, 'auth.json'), JSON.stringify({ 'issuer::1': { key: 'never-sent' } }))
+  const before = process.env.LUNCHBOX_PATH
+  process.env.LUNCHBOX_PATH = `${bin}:${process.env.PATH}`
+  process.env.FAKE_LOG = join(root, 'calls.jsonl')
+  process.env.OPENAI_API_KEY = process.env.XAI_API_KEY = 'sk-someone'
+  resetPath()
+  try {
+    const first = await accountLimits('codex', work)
+    assert.deepEqual([first!.plan, first!.windows.map((w) => [w.id, w.used]), first!.stale], ['Plus', [['5h', 0.14], ['week', 0.07]], false])
+    await accountLimits('codex', work)
+    const g = await accountLimits('grok', x)
+    assert.deepEqual([g!.plan, g!.windows[0].id, g!.windows[0].used], ['SuperGrok', 'week', 0.3])
+    const calls = readFileSync(process.env.FAKE_LOG!, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.deepEqual(calls.map((c) => [c.name, c.home, c.key]), [['codex', work, false], ['grok', x, false]], 'each asked once, as its own account')
+
+    const day = join(work, 'sessions', '2026', '12', '30')
+    mkdirSync(day, { recursive: true })
+    const resets_at = Math.floor(Date.now() / 1000) + 3600
+    writeFileSync(join(day, 'rollout-1.jsonl'), JSON.stringify({ timestamp: new Date().toISOString(), payload: { rate_limits: { plan_type: 'plus', primary: { used_percent: 55, window_minutes: 300, resets_at } } } }) + '\n')
+    assert.equal((await accountLimits('codex', work))!.windows[0].used, 0.55, 'a turn since then is newer than what was asked')
+
+    writeFileSync(join(work, 'auth.json'), JSON.stringify({ tokens: { access_token: 'never-sent', account_id: 'someone-else' } }))
+    const later = Date.now() / 1000 + 5
+    utimesSync(join(work, 'auth.json'), later, later)
+    assert.equal((await accountLimits('codex', work))!.windows[0].used, 0.14, 'another account signed in, so the last one says nothing')
+  } finally {
+    delete process.env.OPENAI_API_KEY
+    delete process.env.XAI_API_KEY
+    process.env.LUNCHBOX_PATH = before
+    resetPath()
+  }
+})
+
 // Claude Code signed out: the room says so instead of posting the tool's own "Please run /login",
 // the sign in runs from Lunchbox, and the same message goes through afterwards.
 test('sign in: a signed out agent can be signed in from the room and carry on', { skip: process.platform === 'win32' }, async () => {
@@ -1081,7 +1126,7 @@ test('sign in: a signed out agent can be signed in from the room and carry on', 
     await stacks.check('login:claude', 'main', true)
     assert.ok(stacks.view('login:claude', 'Claude').accounts[0].cooling, 'the same account keeps its limit')
     process.env.FAKE_WHO = 'other@example.com'
-    await stacks.check('login:claude', 'main', true)
+    await stacks.check('login:claude', 'main')
     delete process.env.FAKE_WHO
     assert.equal(login().who, 'other@example.com')
     assert.equal(stacks.view('login:claude', 'Claude').accounts[0].cooling, undefined)

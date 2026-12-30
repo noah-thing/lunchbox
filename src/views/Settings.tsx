@@ -186,7 +186,7 @@ export function Settings({ edit, theme, setTheme, mode, setMode, custom, tune, s
             <Toggle on={settings.notify} set={(v) => reload.settings({ notify: v })} label="Notifications" />
           </div>
           <div className="setting">
-            <div className="grow"><b>Plan limits</b><span>Read how much of each plan is left from the login its own tool already has. The login only ever goes to the company that issued it.</span></div>
+            <div className="grow"><b>Plan limits</b><span>Ask Claude Code, Codex and Grok Build how much of each plan is left. Your logins stay with them, and Lunchbox never uses one itself.</span></div>
             <Toggle on={settings.planLimits !== false} set={(v) => reload.settings({ planLimits: v })} label="Plan limits" />
           </div>
           <div className="setting">

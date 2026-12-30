@@ -15,6 +15,6 @@ Examples worth reporting:
 ## How Lunchbox handles secrets
 
 - Lunchbox seals API keys with the system keychain through Electron's safe storage.
-- Agent logins stay with each tool. To show plan limits, Lunchbox reads them and sends them only to the company that issued them. You can turn this off in Settings.
+- Agent logins stay with each tool. Lunchbox never sends one anywhere. To show plan limits it asks the tool, which you can turn off in Settings.
 - Lunchbox stores rooms, settings and usage on your computer and uploads none of it.
 - A bug report you send goes to a private repository, with keys and your home folder path removed first.
