@@ -26,7 +26,7 @@ writeFileSync(join(profile, 'data', 'stacks.json'), JSON.stringify({
 const app = await electron.launch({
   executablePath: createRequire(import.meta.url)('electron'),
   args: ['.', `--user-data-dir=${profile}`], cwd: root,
-  env: { ...process.env, LB_FOLDER: 'shared', LB_PLAN_LIMITS: 'off', LB_WORKSPACE: work, LUNCHBOX_PATH: `${bin}:${process.execPath.replace(/\/[^/]+$/, '')}:/usr/bin:/bin`, LUNCHBOX_PATH_ONLY: '1' },
+  env: { ...process.env, CODEX_HOME: temp('codex'), CLAUDE_CONFIG_DIR: temp('claude'), GROK_HOME: temp('grok'), LB_FOLDER: 'shared', LB_PLAN_LIMITS: 'off', LB_WORKSPACE: work, LUNCHBOX_PATH: `${bin}:${process.execPath.replace(/\/[^/]+$/, '')}:/usr/bin:/bin`, LUNCHBOX_PATH_ONLY: '1' },
   timeout: 30000,
 })
 const kill = setTimeout(() => { console.log('timed out'); app.close().finally(() => process.exit(1)) }, 90000)

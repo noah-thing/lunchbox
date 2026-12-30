@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { antigravity, claudeLike, codex, limitOf, plain, reason } from '../electron/agents/parse'
-import { wallWhy } from '../shared/wall'
+import { signedOut, wallWhy } from '../shared/wall'
 import { check } from '../electron/room/proof'
 import { prompt } from '../electron/room/context'
 import { chat, listModels, parseHeaders, PROVIDERS } from '../electron/agents/http'
@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { pull, suggest } from '../electron/local'
 import type { Pull } from '../shared/types'
-import { asks, foldChecklists, plan, plansBefore, sincePlan } from '../shared/plan'
+import { asks, finished, foldChecklists, plan, plansBefore, sincePlan } from '../shared/plan'
 import { canReplace, parseFeed, pick } from '../electron/macfeed'
 import { classify, rating, route, score } from '../shared/route'
 import { fill, nextRun } from '../shared/flow'
@@ -2664,4 +2664,164 @@ test('answers: a crewmate hands back its report, and messages never run together
   assert.equal(answerOf({ text: p.turn.text, final: p.turn.final }, false), p.turn.text, 'the main agent keeps everything it wrote')
   const signoff = 'Here is everything I found, with sources and dates, across six long paragraphs of real findings.'.repeat(4)
   assert.equal(answerOf({ text: `${signoff}\n\nLet me know if you want more.`, final: 'Let me know if you want more.' }, true), `${signoff}\n\nLet me know if you want more.`, 'a short sign off never replaces the answer')
+})
+
+test('signed out: what each tool prints reads as signed out, never as its answer', () => {
+  const claude = claudeLike()
+  claude.line({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Not logged in · Please run /login' }] }, error: 'authentication_failed' })
+  claude.line({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login', usage: {} })
+  assert.equal(claude.turn.text, '')
+  assert.equal(claude.turn.final, '')
+  assert.ok(signedOut('claude', claude.turn.error!))
+
+  const cut = codex()
+  const why = 'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header'
+  cut.line({ type: 'thread.started', thread_id: 't' })
+  cut.line({ type: 'error', message: `Reconnecting... 1/5 (${why})` })
+  assert.equal(cut.turn.lost, true, 'ten tries without a login end the same way, so the first is enough')
+  assert.ok(signedOut('codex', cut.turn.error!))
+
+  const back = codex()
+  assert.equal(back.line({ type: 'error', message: 'Reconnecting... 2/5 (stream disconnected before completion)' })?.working, '~Reconnecting, try 2 of 5')
+  back.line({ type: 'error', message: 'stream disconnected' })
+  back.line({ type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'Done.' } })
+  back.line({ type: 'turn.completed', usage: {} })
+  assert.equal(back.turn.error, undefined, 'a connection that came back is no error')
+  assert.ok(!back.turn.lost)
+
+  const gone = claudeLike()
+  gone.line({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['No conversation found with session ID: 1', '[ede_diagnostic] x'] })
+  assert.match(gone.turn.error!, /No conversation found/)
+
+  assert.ok(signedOut('grok', 'Not signed in. Run grok login'))
+  assert.ok(!signedOut('openai-api', '401 Unauthorized'), 'an API agent has a key, not a login')
+  assert.ok(!signedOut('claude', 'Invalid API key · Fix external API key'))
+  assert.equal(wallWhy('Claude Code', 'Not logged in · Please run /login', 'claude'), 'Claude Code is not signed in')
+  assert.match(wallWhy('Claude Code', 'Invalid API key · Fix external API key', 'claude'), /not in Lunchbox/)
+  assert.match(wallWhy('OpenAI', '401 Unauthorized', 'openai-api'), /Check the key in Agents/)
+})
+
+test('stacks: a connector’s own key counts, and what is out says why', async () => {
+  const { Stacks } = await import('../electron/stack')
+  const dir = mkdtempSync(join(tmpdir(), 'lb-conn-'))
+  const plain = { seal: (t: string) => t, open: (t: string) => t }
+  const keys: Record<string, string> = { 'conn:deep': 'sk-main-000000' }
+  const stacks = new Stacks(dir, plain, (n) => keys[n] ?? '')
+  const stack = 'key:conn:deep'
+  const work = stacks.addKey(stack, 'Work', 'sk-work-111111')
+  assert.deepEqual(stacks.seats(stack).map((s) => s.key), ['sk-main-000000', 'sk-work-111111'])
+  assert.throws(() => stacks.addKey(stack, '', 'sk-main-000000'), /already in this stack/)
+
+  const until = Date.now() + 3600e3
+  stacks.update(stack, work, { only: [join(dir, 'job')] })
+  stacks.cool({ stack, id: 'main' }, until)
+  assert.match(stacks.out(stack, join(dir, 'home'))!.why, /out until Main/)
+  assert.equal(stacks.out(stack, join(dir, 'job')), null, 'the account kept for a folder still works there')
+  assert.ok(stacks.alive(stack), 'so the agent as a whole is not out')
+  // What is resting is still resting after a restart, so a limit is not run into again.
+  assert.ok(new Stacks(dir, plain, (n) => keys[n] ?? '').out(stack, join(dir, 'home')))
+
+  // Taking the main key away moves the next one up, unless that would use a folder's key everywhere.
+  assert.throws(() => stacks.promote(stack), /kept for a folder/)
+  stacks.update(stack, work, { only: [] })
+  assert.equal(stacks.promote(stack), 'sk-work-111111')
+  keys['conn:deep'] = 'sk-work-111111'
+  assert.deepEqual(stacks.view(stack, 'Deep').accounts.map((a) => a.label), ['Work'])
+})
+
+test('stacks: a damaged file falls back to the last good copy', async () => {
+  const { existsSync, writeFileSync } = await import('node:fs')
+  const { Stacks } = await import('../electron/stack')
+  const dir = mkdtempSync(join(tmpdir(), 'lb-bak-'))
+  const plain = { seal: (t: string) => t, open: (t: string) => t }
+  const make = () => new Stacks(dir, plain, () => 'gsk_main_000000')
+  make().addKey('key:groq', 'Work', 'gsk_work_111111')
+  writeFileSync(join(dir, 'stacks.json'), '{"stacks": {"key:gr')
+  assert.deepEqual(make().view('key:groq', 'Groq').accounts.map((a) => a.label), ['Main', 'Work'])
+  assert.ok(existsSync(join(dir, 'stacks.json.damaged')), 'and the damaged one is kept')
+})
+
+test('limits: a window for another model does not hold up this one, and a full main account is not the whole agent', async () => {
+  const { Limits, pressure } = await import('../electron/limits')
+  // Sooner than the hour an unknown reset is given, so the plan's own time is what counts.
+  const resets = Date.now() + 600e3
+  const l = { at: Date.now(), windows: [{ id: 'week', label: 'Week', used: 0.4 }, { id: 'week-opus', label: 'Opus', used: 1, resets }] } as never
+  assert.equal(pressure(l, 'claude-sonnet-5-6').used, 0.4)
+  assert.equal(pressure(l, 'claude-opus-5-6').used, 1)
+
+  const full = { at: Date.now(), windows: [{ id: '5h', label: '5 hours', used: 1, resets }] }
+  const store = { dir: mkdtempSync(join(tmpdir(), 'lb-gate-')), settings: { models: {} }, spent: {} as Record<string, { until: number }> }
+  let spare = true
+  const limits = new Limits(store as never, () => {}, () => [], (_id, until) => (spare ? 0 : until)) as unknown as { gate: (id: string, l: unknown) => boolean }
+  limits.gate('codex', full)
+  assert.equal(store.spent.codex, undefined, 'a second account has room, so Codex is not out')
+  spare = false
+  limits.gate('codex', full)
+  assert.equal(store.spent.codex.until, resets)
+  spare = true
+  limits.gate('codex', full)
+  assert.equal(store.spent.codex, undefined, 'and it is back when an account is')
+})
+
+test('plan: steps ticked one by one all count, and a finished plan leaves with the next message', () => {
+  const ev = (e: object, i: number) => ({ id: String(i), at: i, ...e }) as Event
+  const events = [
+    { kind: 'you', text: 'Build it' },
+    { kind: 'say', who: 'claude', text: 'Plan:\n\n- [ ] Read the code\n- [ ] Build the page\n- [ ] Run the tests', acts: [] },
+    { kind: 'say', who: 'claude', text: '- [x] Read the code\n\nNow the page.\n\n- [x] Build the page\n\nAnd the tests.\n\n- [x] Run the tests\n\nAll done.', acts: [] },
+  ].map(ev)
+  assert.deepEqual(plan(events).map((s) => s.done), [true, true, true])
+  assert.deepEqual(finished(events), [], 'it stays while its work is the last thing said')
+  const on = [...events, ev({ kind: 'you', text: 'Thanks. What is the weather?' }, 9)]
+  assert.deepEqual(plan(on), [])
+  assert.deepEqual(finished(on).map((s) => s.text), ['Read the code', 'Build the page', 'Run the tests'], 'the chat can still show it as done')
+  const open = [...events.slice(0, 2), ev({ kind: 'you', text: 'Go on' }, 9)]
+  assert.equal(plan(open).length, 3, 'a plan with steps left stays')
+})
+
+test('text that looks like something else stays as it was written', async () => {
+  const { readCall } = await import('../electron/agents/textcalls')
+  const { replace } = await import('../electron/agents/bench')
+  const { expand } = await import('../electron/commands')
+  const specs = [{ name: 'read_file', description: '', input: { path: 'string' }, required: ['path'] }] as never
+  const pkg = 'Here it is:\n\n```json\n{ "name": "my-app", "version": "1.0.0" }\n```'
+  assert.deepEqual(readCall(pkg, specs), { before: pkg }, 'a package.json is not a tool call')
+  assert.match(readCall('```json\n{ "name": "my-app", "arguments": {} }\n```', specs).error!, /no tool called my-app/)
+  assert.equal(readCall('```json\n{ "name": "read_file", "arguments": { "path": "a" } }\n```', specs).call?.name, 'read_file')
+
+  assert.equal(replace('a\r\nb\r\nc\r\n', 'a\nb', 'x\ny', false), 'x\r\ny\r\nc\r\n', 'an edit on a Windows file keeps its line ends')
+  assert.equal(replace('a\nb\n', 'a\nb', 'x', false), 'x\n')
+
+  const command = (body: string) => ({ agent: 'claude', kind: 'command', name: 'review', body, from: 'yours' }) as never
+  assert.equal(expand(command('Compare $ARGUMENTS'), 'the $5 plan and the $1 trial', 'codex'), '/review the $5 plan and the $1 trial\n\nCompare the $5 plan and the $1 trial')
+  assert.equal(expand(command("Run awk '{print $2}' on $1"), 'log.txt', 'codex'), "/review log.txt\n\nRun awk '{print $2}' on log.txt")
+
+  assert.equal(fill('Then {{previous}}', { date: 'x', previous: "kill $$ and $' and $&" }), "Then kill $$ and $' and $&")
+  assert.equal(logs('set -e; npm test'), false, 'a shell that stops early never hands over its output')
+  assert.equal(logs('set -euo pipefail\nnpm test'), false)
+  assert.equal(logs('set -x; npm test'), true)
+})
+
+test('images: the current model, in the format the file name asks for', async () => {
+  const { openaiImage } = await import('../electron/images')
+  const real = globalThis.fetch
+  const bodies: Record<string, unknown>[] = []
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)))
+    return new Response(JSON.stringify({ data: [{ b64_json: Buffer.from('img').toString('base64') }], usage: { input_tokens: 100, output_tokens: 1000 } }))
+  }) as never
+  try {
+    const dir = mkdtempSync(join(tmpdir(), 'lb-img-'))
+    const usage = await openaiImage('k', 'a red kite', join(dir, 'kite.jpg'))
+    await openaiImage('k', 'a red kite', join(dir, 'kite.png'))
+    assert.deepEqual(bodies.map((b) => b.output_format), ['jpeg', 'png'])
+    assert.ok(bodies.every((b) => b.model !== 'gpt-image-1'), 'shut down in October 2026')
+    assert.ok(Math.abs(usage.cost - 0.0305) < 1e-9)
+  } finally { globalThis.fetch = real }
+})
+
+test('prices: the newest models are priced as published', () => {
+  assert.equal(claudeCost('claude-opus-5-6', { input: 1e6, read: 1e6, output: 1e6, short: 0 }), 24.2)
+  assert.ok(Math.abs(claudeCost('claude-sonnet-5-6', { input: 1e6, read: 1e6, output: 1e6, short: 0 })! - 12.1) < 1e-9)
+  assert.ok(Math.abs(codexSaving('gpt-6.3-astra', 1e6) - 7.6) < 1e-9)
 })
