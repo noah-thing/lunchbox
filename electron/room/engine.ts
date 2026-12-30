@@ -51,11 +51,12 @@ type Task = (
   | { kind: 'job'; from: string; job: string; context?: string }
 ) & { cut?: { who: string; text: string } }
 
+// seats holds the accounts this message was already turned away by, so two with short waits do not pass it back and forth.
 // tried holds who already failed on this message, so a failure everyone shares is not handed round in circles.
 // main is who follows the conversation for this message: the room's main agent, or its stand-in.
 // Everyone else who takes part gets a briefing instead of the log.
 // host: the turn that called for help, so what the helpers write is shown inside it.
-type Ctx = { gen: number; hops: { n: number }; arena?: string; allow?: string[]; depth?: number; models?: Record<string, string>; tried?: Set<string>; main?: string; host?: { turn: string; mark: () => number } }
+type Ctx = { gen: number; hops: { n: number }; arena?: string; allow?: string[]; depth?: number; models?: Record<string, string>; tried?: Set<string>; seats?: Set<string>; main?: string; host?: { turn: string; mark: () => number } }
 // What a crewmate hands back: its report, not the running commentary it wrote while it worked
 // ("I'll search X… First pass… Narrowing…"), which the room already showed live. The last
 // message is the report when it carries most of the text; a short sign off after the real answer
@@ -921,7 +922,8 @@ export class Engine {
     const pack = this.hooks.packs().find((p) => p.id === meta.pack)
     // A stacked agent takes a seat on one of its accounts. A session lives on the account it began
     // on, so it only resumes there; another account starts its own and gets the whole room.
-    const seat = this.stacks?.pick(stackOf(who), meta.seats?.[who], meta.workspace) ?? null
+    const at = stackOf(who)
+    const seat = this.stacks?.pick(at, meta.seats?.[who], meta.workspace, Date.now(), ctx.seats) ?? this.stacks?.pick(at, meta.seats?.[who], meta.workspace) ?? null
     const session = !seat || (meta.seats?.[who] ?? 'main') === seat.id ? meta.sessions[who] : undefined
     // Only the CLIs Lunchbox knows how to resume get a delta; a connector always gets the whole room.
     const resumed = !!session && ['claude', 'codex', 'grok', 'antigravity'].includes(who)
@@ -1258,6 +1260,8 @@ export class Engine {
     }
     // A reply cut off by a limit is kept above, and the task carries on with someone else.
     if (r.limit && !ctx.arena) return this.handOn(room, meta, who, { ...task, cut: { who, text: r.text } }, access, ctx, 'hit its limit', r.limit.until, seat)
+    // It answered, so an account that was out earlier in this message may be asked again.
+    if (seat) for (const k of ctx.seats ?? []) if (k.startsWith(`${seat.stack}/`)) ctx.seats!.delete(k)
     return { who, text: r.text, asks: parsed.asks }
   }
 
@@ -1265,7 +1269,8 @@ export class Engine {
   // crew has handed it round too often.
   private handOn(room: string, meta: RoomMeta, who: string, task: Task, access: Access, ctx: Ctx, reason: string, until?: number, seat: Seat | null = null): Promise<Said | null> | null {
     // Another account in the agent's own stack carries on first, with the same memory.
-    const next = seat && this.stacks?.pick(seat.stack, undefined, meta.workspace)
+    if (seat) (ctx.seats ??= new Set()).add(`${seat.stack}/${seat.id}`)
+    const next = seat && this.stacks?.pick(seat.stack, undefined, meta.workspace, Date.now(), ctx.seats)
     if (next && next.id !== seat.id && (until !== undefined || refused(who, reason)) && ++ctx.hops.n <= this.maxHops()) {
       this.add(room, { kind: 'wall', from: who, to: who, until, reason, seats: [seat.label, next.label], arena: ctx.arena, ...within(ctx) })
       return this.turn(room, who, task, access, ctx)

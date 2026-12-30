@@ -63,7 +63,7 @@ if (name === 'codex' && args[0] === 'login' && args[1] === 'status') {
   process.exit(0)
 }
 if (name === 'claude' && args[0] === 'auth' && args[1] === 'status') {
-  console.log(JSON.stringify({ loggedIn: true, email: process.env.CLAUDE_CONFIG_DIR ? 'work@example.com' : 'me@example.com', subscriptionType: 'max' }))
+  console.log(JSON.stringify({ loggedIn: true, email: process.env.CLAUDE_CONFIG_DIR ? 'work@example.com' : process.env.FAKE_WHO ?? 'me@example.com', subscriptionType: 'max' }))
   process.exit(0)
 }
 // Antigravity runs as an ACP server; the stand-in for that lives in its own file.

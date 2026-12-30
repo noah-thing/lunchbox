@@ -464,6 +464,7 @@ function wire() {
     // Taking away a stacked agent's own key moves the next one up, so the rest are not left behind
     // an agent that says it has none.
     store.setKey(provider, key.trim() || (provider.startsWith('conn:') ? '' : stacks.promote(`key:${provider}`)))
+    if (key.trim()) stacks.renew(`key:${provider}`)
     freed(`key:${provider}`)
     emit('stacks', stackList())
     return engine.refresh()
@@ -477,6 +478,7 @@ function wire() {
     await listModels(name, key).catch((e: Error) => { throw new Error(`The provider did not accept that key${e.message ? `: ${e.message}` : ''}`) })
     if (!store.keys()[name]) {
       store.setKey(name, key)
+      stacks.renew(stack)
       if (label.trim()) stacks.update(stack, 'main', { label })
     } else stacks.addKey(stack, label, key)
     freed(stack)
@@ -807,7 +809,7 @@ function gauge(agent: string, id: string, l: PlanLimits) {
   stacks.note(stack, id, pressure(l, model))
   if (stacks.size(stack) < 2) return
   const full = fullWindows(l, model)
-  if (full.length || l.reached) stacks.cool({ stack, id }, Math.max(...full.map((w) => w.resets!), Date.now() + 3600e3), undefined, true)
+  if (full.length || l.reached) stacks.cool({ stack, id }, full.length ? Math.max(...full.map((w) => w.resets!)) : Date.now() + 3600e3, undefined, true)
   else if (l.windows.length && !l.error) stacks.thaw(stack, id)
 }
 
@@ -825,6 +827,9 @@ async function readSeats() {
       if (l) gauge(h.agent, h.id, l)
     }),
   ])
-  emit('stacks', stackList())
+  // An account can come back by itself, or from a sign in outside Lunchbox.
+  const list = stackList()
+  for (const s of list) if (stacks.size(s.id) > 1) freed(s.id)
+  emit('stacks', list)
   emit('logins', logins())
 }

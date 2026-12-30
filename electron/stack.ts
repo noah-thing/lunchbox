@@ -26,7 +26,7 @@ type Saved = { id: string; label: string; key?: string; home?: string; vars?: st
 // who is the name the person knows the account by; ident is what tells two accounts apart, a
 // ChatGPT workspace or a Claude organization, since one email can hold a personal and a work one.
 // since is when the account was last seen to become signed in.
-type Live = { busy: number; turns: number; last: number; cooling?: number; full?: boolean; broken?: string; brokenAt?: number; since?: number; used?: number; resets?: number; plan?: string; tier?: string; who?: string; ident?: string; org?: string; signedIn?: boolean }
+type Live = { busy: number; turns: number; last: number; cooling?: number; full?: boolean; broken?: string; brokenAt?: number; since?: number; used?: number; resets?: number; plan?: string; tier?: string; who?: string; ident?: string; was?: string; org?: string; signedIn?: boolean }
 
 // Command line agents that keep a login per folder. Only what makes the tool feel like the
 // person's own is shared into a new account's folder; logins, sessions and history are not.
@@ -115,8 +115,10 @@ export class Stacks {
     this.changed()
   }
 
+  // A key that moved up to be the main one: turns that began on it still end under its old id.
+  private moved = new Set<string>()
   private state(stack: string, id: string) {
-    const k = `${stack}/${id}`
+    const k = `${stack}/${this.moved.has(`${stack}/${id}`) ? 'main' : id}`
     let s = this.live.get(k)
     if (!s) this.live.set(k, (s = { busy: 0, turns: 0, last: 0 }))
     return s
@@ -147,11 +149,15 @@ export class Stacks {
   }
 
   // The accounts a room in this folder may use: the ones kept for the folder, else the ones kept
-  // for none.
+  // for none. A paused account still holds its folders, so pausing it never moves work from there
+  // to an account it was kept apart from.
   private allowed(stack: string, folder?: string) {
-    const list = this.seats(stack)
-    const own = folder ? list.filter((s) => s.saved?.only?.some((r) => inside(folder, r))) : []
-    return own.length ? own : list.filter((s) => !s.saved?.only?.length)
+    const own = this.kept(stack, folder)
+    return (own.length ? own : this.seats(stack, true).filter((s) => !s.saved?.only?.length)).filter((s) => !s.saved?.off)
+  }
+
+  private kept(stack: string, folder?: string) {
+    return folder ? this.seats(stack, true).filter((s) => s.saved?.only?.some((r) => inside(folder, r))) : []
   }
 
   // An added login nobody finished signing in to takes no turns. The tool's own login is tried
@@ -164,9 +170,10 @@ export class Stacks {
   // Why no account can take a turn in this folder, or null when one can. until is when the first
   // one is back, when that is known.
   out(stack: string | null, folder?: string): { why: string; until?: number } | null {
-    if (!stack || this.seats(stack).length < 2) return null
+    if (!stack || this.seats(stack, true).length < 2) return null
     const list = this.allowed(stack, folder)
-    if (list.some((s) => this.works(s))) return null
+    if (!list.length) return { why: this.kept(stack, folder).length ? 'is out here because the account kept for this folder is paused. See Stacks' : 'is out here because its accounts are kept for other folders. See Stacks' }
+    if (this.seats(stack).length < 2 || list.some((s) => this.works(s))) return null
     const until = this.back(stack, folder) || undefined
     if (list.length === 1) {
       return { why: until ? `is out until ${list[0].label}, the account kept for this folder, resets` : `is out here because ${list[0].label}, the account kept for this folder, is not working. See Stacks`, until }
@@ -180,12 +187,13 @@ export class Stacks {
   }
 
   // The seat for a turn. folder decides which accounts may take it; sticky is the account the
-  // room's session already lives on.
-  pick(stack: string | null, sticky?: string, folder?: string, now = Date.now()): Seat | null {
+  // room's session already lives on. not holds the ones this message was already turned away by.
+  pick(stack: string | null, sticky?: string, folder?: string, now = Date.now(), not?: Set<string>): Seat | null {
     if (!stack) return null
-    const all = this.seats(stack)
-    if (all.length < 2) return all[0] ?? null
-    const ok = this.allowed(stack, folder).filter((s) => this.works(s, now))
+    const list = this.allowed(stack, folder)
+    // The only account in use is tried whatever was last said about it, like an agent without a stack.
+    if (this.seats(stack).length < 2) return list[0] ?? null
+    const ok = list.filter((s) => this.works(s, now) && !not?.has(`${stack}/${s.id}`))
     if (!ok.length) return null
     const rule = this.rules[stack] ?? {}
     // A preference is where turns go first, never the only place they can go.
@@ -253,6 +261,13 @@ export class Stacks {
     Object.assign(st, { cooling: until, full })
     if (!same) this.save()
     return !!this.pick(seat.stack, undefined, folder)
+  }
+
+  // The agent's own key was replaced: what was known about the old one says nothing about it.
+  renew(stack: string) {
+    this.live.delete(`${stack}/main`)
+    this.asked.delete(`${stack}/main`)
+    this.save()
   }
 
   // The plan reads as having room again, after a reset given early for one.
@@ -482,9 +497,16 @@ export class Stacks {
     if (!who && agent === 'codex' && ownProvider(s?.home ?? how.base())) { delete st.signedIn; this.changed(); return true }
     if (!who) {
       st.signedIn = false
+      st.was = st.ident ?? st.was
       delete st.ident
       delete st.brokenAt
     } else {
+      // Another account signed in here: the last one's limit is not this one's.
+      const was = st.ident ?? st.was
+      if (was && who.id && was !== who.id) {
+        for (const k of ['cooling', 'full', 'used', 'resets', 'plan'] as const) delete st[k]
+        this.save()
+      }
       const refused = soft && st.brokenAt !== undefined && st.ident === who.id && Date.now() - st.brokenAt < RETRY
       st.who = who.name
       st.ident = who.id
@@ -542,6 +564,7 @@ export class Stacks {
       const st = this.live.get(`${stack}/${next.id}`)
       if (st) this.live.set(`${stack}/main`, st)
       this.live.delete(`${stack}/${next.id}`)
+      this.moved.add(`${stack}/${next.id}`)
       this.saved[stack] = this.saved[stack].filter((x) => x.id !== next.id)
       const rule = this.rules[stack]
       if (rule?.order) rule.order = rule.order.filter((x) => x !== 'main').map((x) => (x === next.id ? 'main' : x))

@@ -1076,6 +1076,16 @@ test('sign in: a signed out agent can be signed in from the room and carry on', 
     stacks.cancel('login:claude')
     assert.ok(!stacks.seats('login:claude', true).some((s) => s.id === third))
 
+    // Someone else signs in on the main account: the last one's limit does not follow them.
+    stacks.cool({ stack: 'login:claude', id: 'main' }, Date.now() + 3600e3)
+    await stacks.check('login:claude', 'main', true)
+    assert.ok(stacks.view('login:claude', 'Claude').accounts[0].cooling, 'the same account keeps its limit')
+    process.env.FAKE_WHO = 'other@example.com'
+    await stacks.check('login:claude', 'main', true)
+    delete process.env.FAKE_WHO
+    assert.equal(login().who, 'other@example.com')
+    assert.equal(stacks.view('login:claude', 'Claude').accounts[0].cooling, undefined)
+
     // A tool that shows a code in the browser gets it through the field.
     const grok = () => stacks.logins(['grok'])[0]
     await stacks.signIn('login:grok', 'main')

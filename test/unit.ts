@@ -2729,6 +2729,42 @@ test('stacks: a connector’s own key counts, and what is out says why', async (
   assert.deepEqual(stacks.view(stack, 'Deep').accounts.map((a) => a.label), ['Work'])
 })
 
+test('stacks: a paused account keeps its folders, and a new or moved key starts clean', async () => {
+  const { Stacks } = await import('../electron/stack')
+  const dir = mkdtempSync(join(tmpdir(), 'lb-kept-'))
+  const plain = { seal: (t: string) => t, open: (t: string) => t }
+  const keys: Record<string, string> = { groq: 'gsk_home_000000' }
+  const stacks = new Stacks(dir, plain, (n) => keys[n] ?? '')
+  const stack = 'key:groq'
+  const work = stacks.addKey(stack, 'Work', 'gsk_work_111111')
+  const job = join(dir, 'job'), home = join(dir, 'home')
+  stacks.update(stack, work, { only: [job], off: true })
+  assert.equal(stacks.pick(stack, undefined, job), null, 'work is not moved to the personal key')
+  assert.match(stacks.out(stack, job)!.why, /kept for this folder is paused/)
+  assert.equal(stacks.pick(stack, undefined, home)?.id, 'main')
+  assert.equal(stacks.out(stack, home), null)
+  stacks.update(stack, work, { only: [], off: false })
+  assert.equal(stacks.out(stack, job), null)
+
+  // A key turned away once is not asked again for the same message, however short its wait was.
+  assert.equal(stacks.pick(stack, undefined, home, Date.now(), new Set([`${stack}/main`]))?.id, work)
+  assert.equal(stacks.pick(stack, undefined, home, Date.now(), new Set([`${stack}/main`, `${stack}/${work}`])), null)
+
+  // A replaced main key does not inherit what was said about the old one.
+  stacks.broke({ stack, id: 'main', label: 'Main' }, '401')
+  stacks.cool({ stack, id: 'main' }, Date.now() + 3600e3)
+  stacks.renew(stack)
+  assert.deepEqual(stacks.view(stack, 'Groq').accounts.map((a) => [a.broken, a.cooling]), [[undefined, undefined], [undefined, undefined]])
+
+  // A turn running on the key that moves up still ends, under its old id.
+  const seat = stacks.seats(stack).find((s) => s.id === work)!
+  stacks.begin(seat)
+  keys.groq = stacks.promote(stack)
+  assert.deepEqual(stacks.view(stack, 'Groq').accounts.map((a) => [a.id, a.busy]), [['main', 1]])
+  stacks.end(seat)
+  assert.equal(stacks.view(stack, 'Groq').accounts[0].busy, 0)
+})
+
 test('stacks: a damaged file falls back to the last good copy', async () => {
   const { existsSync, writeFileSync } = await import('node:fs')
   const { Stacks } = await import('../electron/stack')
