@@ -239,7 +239,7 @@ try {
   await step('77f-playbook-close', () => page.mouse.click(innerEdge, 300))
   await step('77g-import-open', click('.sbimport'))
   await step('77h-import-close', () => page.mouse.click(innerEdge, 300))
-  await step('77i-report-open', click('.sbbeta'))
+  await step('77i-report-open', click('.sbfeedback'))
   await step('77j-report-close', () => page.mouse.click(innerEdge, 300))
   await step('78-room-open', click('.sbroom >> nth=0'), { ms: 900, shots: [30, 80, 160, 300] })
   await step('79-newroom', click('.sbitem >> text=New room'), { ms: 900 })

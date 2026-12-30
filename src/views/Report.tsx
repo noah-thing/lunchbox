@@ -13,7 +13,7 @@ const KINDS: { id: Report['kind']; name: string; ask: string; icon: ReactNode }[
   { id: 'question', name: 'A question', ask: 'Ask anything about how Lunchbox works.', icon: <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" /><path d="M6.2 6.3a1.85 1.85 0 1 1 2.6 1.7c-.5.22-.8.66-.8 1.2v.3" /><circle cx="8" cy="11.4" r=".2" strokeWidth="1.6" /></svg> },
 ]
 
-// Feedback for the beta. It goes to the people building Lunchbox with the version, the system and
+// Feedback. It goes to the people building Lunchbox with the version, the system and
 // recent errors attached, so nobody has to ask for them. Closes on the X, Cancel, a click outside
 // or Escape; ⌘Enter sends.
 export function ReportSheet({ open, close, say }: { open: ReportOpen; close: () => void; say: (t: string) => void }) {
@@ -67,8 +67,8 @@ export function ReportSheet({ open, close, say }: { open: ReportOpen; close: () 
           <>
             <header className="fbhead">
               <div className="grow">
-                <h2>Send feedback <span className="fbtag">Beta</span></h2>
-                <p>You are one of the first to use Lunchbox. Tell us what breaks and what you want.</p>
+                <h2>Send feedback</h2>
+                <p>Tell us what breaks and what you want.</p>
               </div>
               <button className="iconbtn" onClick={close} aria-label="Close"><IconClose /></button>
             </header>
