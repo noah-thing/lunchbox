@@ -6,10 +6,10 @@ const CLAUDE: [RegExp, number, number, number][] = [
   [/(fable|mythos)-5-2/, 8, 0.2, 40],
   [/(fable|mythos)-5-1/, 10, 0.25, 50],
   [/(fable|mythos)-5/, 10, 1, 50],
-  [/opus-5-5/, 4, 0.2, 20],
+  [/opus-5-[56]/, 4, 0.2, 20],
   [/opus-(5|4-[5-8])/, 5, 0.5, 25],
-  // Sonnet 5.5 keeps Sonnet 5's prices except a cache read, which is half: $0.10.
-  [/sonnet-5-5/, 2, 0.1, 10],
+  // Sonnet 5.5 and 5.6 keep Sonnet 5's prices except a cache read, which is half: $0.10.
+  [/sonnet-5-[56]/, 2, 0.1, 10],
   [/sonnet-5/, 2, 0.2, 10],
   [/sonnet-4/, 3, 0.3, 15],
   [/haiku-5-5/, 0.1, 0.01, 0.5],
@@ -70,12 +70,13 @@ export function claudeCost(model: string, u: { input: number; read: number; outp
 // page. Plan windows are spent in these credits, which is why one GPT-6 Astra call can use as
 // much of a window as ten GPT-6.1 Terra calls. Unlisted models count like GPT-6 Sol.
 const CODEX: [RegExp, number, number, number][] = [
+  [/gpt-6\.[23]-astra/, 200, 10, 1000],
   [/gpt-6-astra/, 250, 25, 1250],
-  [/gpt-6\.1-sol/, 50, 2.5, 250],
+  [/gpt-6\.[12]-sol/, 50, 2.5, 250],
   [/gpt-6\.1-terra/, 25, 1.25, 125],
   [/gpt-6-sol/, 50, 5, 250],
   [/gpt-6(\.1)?-luna/, 2.5, 0.25, 12.5],
-  [/gpt-5\.6-sol/, 100, 10, 500],
+  [/gpt-5\.6-sol/, 125, 12.5, 750],
   [/gpt-5\.6-terra/, 50, 5, 300],
   [/gpt-5\.6-luna/, 5, 0.5, 30],
 ]
