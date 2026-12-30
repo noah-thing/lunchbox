@@ -30,6 +30,9 @@ export class Workshop {
   private busy: WorkshopState['busy']
   // The idea waiting for the first setup to finish, and the room it then started in.
   waiting?: string
+  crew?: string[]
+  // The last update could not bring the person's changes along, so an agent can be asked to.
+  private conflict = false
   launched?: { room: string; at: number }
   private child: ReturnType<typeof launch> | null = null
 
@@ -72,6 +75,7 @@ export class Workshop {
       busy: this.busy,
       failed: this.saved.failed,
       waiting: this.waiting,
+      conflict: this.conflict,
       launched: this.launched,
       retired: this.saved.retired,
       review: this.saved.review,
@@ -128,6 +132,7 @@ export class Workshop {
 
   private async job(run: () => Promise<void>) {
     if (this.busy && !this.busy.error) throw new Error('The Workshop is already busy')
+    this.conflict = false
     try {
       await run()
       this.busy = undefined
@@ -170,14 +175,19 @@ export class Workshop {
   // The ideas the person asked for since the last save, set by the app, which knows the rooms.
   ideas?: (since: number) => string[]
 
+  // Git needs a name to commit under, which someone who never used it has not set.
+  private async who(git: string) {
+    const named = (await capture(git, ['-C', this.dir, 'config', 'user.email'], 4000, await env())).trim()
+    return named ? [] : ['-c', 'user.name=Lunchbox Workshop', '-c', 'user.email=workshop@lunchbox.local']
+  }
+
   // Changes the agents left uncommitted become one commit, so moving and sending them is exact.
   // It is named after the ideas behind it, so an update can say which of them the release took over.
   private async commit(git: string, fallback: string) {
     const asked = this.ideas?.(this.saved.saved ?? 0) ?? []
     const message = asked.length ? asked.join('; ').slice(0, 200) : fallback
     const e = await env()
-    const named = (await capture(git, ['-C', this.dir, 'config', 'user.email'], 4000, e)).trim()
-    const who = named ? [] : ['-c', 'user.name=Lunchbox Workshop', '-c', 'user.email=workshop@lunchbox.local']
+    const who = await this.who(git)
     await capture(git, ['-C', this.dir, 'add', '-A'], 15000, e)
     const staged = await capture(git, ['-C', this.dir, 'diff', '--cached', '--name-only'], 15000, e)
     if (staged.trim()) {
@@ -270,7 +280,8 @@ export class Workshop {
 
   dismiss() {
     this.save({ failed: undefined })
-    if (this.busy?.error) this.busy = undefined
+    this.conflict = false
+    if (this.busy?.error) { this.busy = undefined; this.waiting = undefined }
     return this.state()
   }
 
@@ -299,7 +310,6 @@ export class Workshop {
   // - anything that fails puts the branch back exactly as it was, and the standard app keeps
   //   running meanwhile, so an update never leaves the person with a broken Lunchbox.
   update() {
-    let conflict = false
     return this.job(async () => {
       const { git, npm } = await this.needs()
       const from = this.saved.base
@@ -318,10 +328,10 @@ export class Workshop {
         await run(['reset', '-q', '--hard', before])
       }
       try {
-        await this.step('Moving your changes over', git, ['-C', this.dir, 'rebase', '--empty=drop', '--onto', to, from, BRANCH])
+        await this.step('Moving your changes over', git, [...(await this.who(git)), '-C', this.dir, 'rebase', '--empty=drop', '--onto', to, from, BRANCH])
       } catch {
         await undo()
-        conflict = true
+        this.conflict = true
         throw new Error(`Some of your changes touch code that changed in ${to}. An agent can bring them over by hand.`)
       }
       // What survived the move, counted by name, since several saves can share one.
@@ -350,12 +360,12 @@ export class Workshop {
         await this.build(npm)
       } catch {
         await undo()
-        conflict = true
+        this.conflict = true
         const what = { install: 'what it needs does not install', check: 'they do not pass the typecheck', test: 'a test fails', build: 'they do not build' }[stage]
         throw new Error(`Your changes moved over, but ${what} on ${to}. Lunchbox ${app.getVersion()} runs as it shipped until an agent brings them over.`)
       }
       this.save({ base: to, retired, review })
-    }).then((s) => ({ ...s, conflict }))
+    })
   }
 
   // After the app itself updated: brings the person's version along by itself, so what they built

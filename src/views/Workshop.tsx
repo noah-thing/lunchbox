@@ -119,8 +119,10 @@ export function Workshop({ go, say, idea }: { go: (v: View) => void; say: (t: st
       const r = await desk.call('workshop:idea', text, crew)
       if (r?.room) go({ name: 'room', id: r.room })
       else setState(await desk.call('workshop'))
+      return true
     } catch (e) {
       say(reason(e))
+      return false
     }
   }
 
@@ -173,14 +175,14 @@ export function Workshop({ go, say, idea }: { go: (v: View) => void; say: (t: st
               <span>{state.review.length === 1 ? 'One of your changes is' : `${state.review.length} of your changes are`} in code that Lunchbox {label(state.base)} also changed: {state.review.join('; ')}. Everything builds and passes its tests, but the release may already cover the same thing.</span>
             </div>
             <button className="btn small" disabled={busy} onClick={async () => {
-              await build(`Lunchbox was updated to ${label(state.base)}. Compare these changes of mine with what the release changed in the same files: ${state.review!.join('; ')}. When the release already does what one of them did, remove mine so nothing happens twice. Keep everything that is still mine to have. Make the typecheck, the tests and the build pass.`)
-              desk.call('workshop:forget', 'review').then(setState)
+              const started = await build(`Lunchbox was updated to ${label(state.base)}. Compare these changes of mine with what the release changed in the same files: ${state.review!.join('; ')}. When the release already does what one of them did, remove mine so nothing happens twice. Keep everything that is still mine to have. Make the typecheck, the tests and the build pass.`)
+              if (started) desk.call('workshop:forget', 'review').then(setState)
             }}>Have an agent compare</button>
             <button className="btn small quiet" onClick={() => desk.call('workshop:forget', 'review').then(setState)}>Keep as is</button>
           </section>
         )}
 
-        <Ask disabled={busy || !!state?.waiting} onStart={build} idea={idea} />
+        <Ask disabled={busy || (!!state?.waiting && !state.busy?.error)} onStart={build} idea={idea} />
 
         {state && (busy || state.busy?.error) && (
           <Progress state={state} first={!state.ready} retry={() => (state.waiting ? build(state.waiting) : act(last.current ?? (state.ready ? 'workshop:open' : 'workshop:setup')))} clear={() => act('workshop:dismiss')}
@@ -323,7 +325,7 @@ function Ask({ disabled, onStart, idea }: { disabled: boolean; onStart: (text: s
     <section className="ws-ask rise" style={{ '--i': 1 } as CSSProperties}>
       <div className="ws-field">
         <textarea ref={field} rows={2} value={text} disabled={disabled} placeholder="What should Lunchbox do that it does not do yet?"
-          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go() } }} />
+          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); go() } }} />
         <div className="ws-fieldfoot">
           {crew.length > 0 ? (
             <>
