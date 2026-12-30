@@ -46,6 +46,7 @@ export function CrewMenu({ listed, crew, toggle, promote, footer, close }: { lis
   const [all, setAll] = useState(false)
   const open = (a: AgentInfo) => { setCame(true); setAt(a) }
   const back = () => setAt(null)
+  const logins = useApp((s) => s.logins)
   const usable = listed.filter((a) => !unavailable(a))
   const only = !all && usable.length === 1 && crew.includes(usable[0].id) ? usable[0] : null
   return (
@@ -65,7 +66,7 @@ export function CrewMenu({ listed, crew, toggle, promote, footer, close }: { lis
                   <Mark seed={a.mark} size={14} />
                   <span className="grow"><b className="crewname"><span>{a.name}</span>{on && crew.length > 1 && (crew[0] === a.id
                     ? <em className="maintag">Main</em>
-                    : !why && <em className="maintag make" role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); promote(a.id) }} onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); e.preventDefault(); promote(a.id) } }}>Make main</em>)}</b><span>{why ?? a.good}</span></span>
+                    : !why && <em className="maintag make" role="button" tabIndex={0} onClick={(e) => { e.stopPropagation(); promote(a.id) }} onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); e.preventDefault(); promote(a.id) } }}>Make main</em>)}</b><span>{why ?? (logins.find((l) => l.agent === a.id)?.signedIn === false ? 'Not signed in, type /login to sign in' : a.good)}</span></span>
                   <i className="check" />
                 </button>
                 {on && !why && (
@@ -205,7 +206,7 @@ function Accounts({ a }: { a: AgentInfo }) {
       <div className="efforthead"><b>Account</b><span className="effortname">{first ? first.label : STYLE[stack.mode]}</span></div>
       <div className="seg acctseg" role="radiogroup" aria-label={`Account for ${a.short}`}>
         <button role="radio" aria-checked={!first} className={!first ? 'on' : ''} onClick={() => set('')}>Auto</button>
-        {stack.accounts.map((x) => <button key={x.id} role="radio" aria-checked={first?.id === x.id} className={`${first?.id === x.id ? 'on' : ''}${state(x) && !x.used ? ' out' : ''}`} onClick={() => set(x.id)} title={state(x) ? `${x.label} ${state(x)}` : x.plan}>{x.label}</button>)}
+        {stack.accounts.map((x) => <button key={x.id} role="radio" aria-checked={first?.id === x.id} className={`${first?.id === x.id ? 'on' : ''}${x.off || x.broken || x.cooling || x.signedIn === false ? ' out' : ''}`} onClick={() => set(x.id)} title={state(x) ? `${x.label} ${state(x)}` : x.plan}>{x.label}</button>)}
       </div>
       <p className="effortline">{line}</p>
     </div>

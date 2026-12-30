@@ -25,6 +25,8 @@ export type Turn = {
   quick?: number
   // The plan's windows as the provider reported them during the turn.
   plan?: PlanWindow[]
+  // The turn cannot succeed any more, though the CLI would go on trying for a while.
+  lost?: boolean
 }
 
 // agents carries subagents as they change; each replaces the one with the same id. working is the
@@ -227,6 +229,9 @@ export function claudeLike(base?: Meter, resumed = false) {
         return null
       }
       case 'assistant': {
+        // What Claude Code has to say itself, a limit or a missing login, comes as a message from
+        // a model with this name. It is the error the result carries, not an answer.
+        if (o.message?.model === '<synthetic>') return null
         const used = o.message?.usage
         if (used && typeof used.cache_read_input_tokens === 'number') {
           turn.last = { read: used.cache_read_input_tokens, written: used.cache_creation_input_tokens ?? 0 }
@@ -303,9 +308,13 @@ export function claudeLike(base?: Meter, resumed = false) {
         turn.usage = { input: sum(mine.rows, 0) + written, output: sum(mine.rows, 1), cached: sum(mine.rows, 2), cost: mine.cost, written, ...saved, v: 2 }
         // Claude Code says how long it asked for what it cached this turn to be kept.
         if (own[3] > 0 && u.cache_creation) turn.usage.ttl = own[3] > own[4] ? 300 : 3600
-        if (typeof o.result === 'string') turn.final = o.result
+        if (typeof o.result === 'string' && !o.is_error) turn.final = o.result
         if (o.session_id) turn.session = o.session_id
-        if (o.is_error) turn.error = typeof o.result === 'string' && o.result ? o.result : o.subtype || 'The agent stopped with an error'
+        if (o.is_error) {
+          // Without a result the words are in errors, the last one being what ended the turn.
+          const why = (Array.isArray(o.errors) ? o.errors : []).filter((e: unknown): e is string => typeof e === 'string' && !!e.trim() && !e.startsWith('[ede_diagnostic]')).pop()
+          turn.error = (typeof o.result === 'string' && o.result) || why || o.subtype || 'The agent stopped with an error'
+        }
         for (const d of o.permission_denials ?? []) turn.denied.push(d.tool_name + (d.tool_input?.command ? `(${String(d.tool_input.command).split(' ').slice(0, 2).join(' ')}:*)` : ''))
         return null
       }
@@ -363,14 +372,23 @@ export function codex(model = '', base?: Meter, resumed = false) {
         const [all, cached, output] = since?.every((n) => n >= 0) ? since : resumed && !before ? [0, 0, 0] : total
         const saved = codexSaving(model, cached)
         turn.usage = { input: all - cached, output, cached, cost: 0, saved, gross: saved, v: 2 }
+        // Anything it reported on the way, it got past.
+        delete turn.error
         return null
       }
       case 'turn.failed':
         turn.error = o.error?.message ?? 'Codex stopped'
         return null
-      case 'error':
-        turn.error = o.message ?? 'Codex stopped'
+      case 'error': {
+        const message = String(o.message ?? 'Codex stopped')
+        // A dropped connection is tried again and says so here; only a failure ends the turn.
+        const again = message.match(/^Reconnecting\W*(\d+)\/(\d+)/)
+        // With no login at all every try gets the same answer, forty seconds of them.
+        if (again && /missing bearer/i.test(message)) { turn.lost = true; turn.error = 'Not logged in. Run codex login' }
+        else if (again) return { working: `~Reconnecting, try ${again[1]} of ${again[2]}` }
+        else turn.error = message
         return null
+      }
     }
     return null
   }

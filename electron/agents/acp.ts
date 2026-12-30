@@ -23,6 +23,8 @@ export type AcpTurn = {
   model?: string
   effort?: string
   hands?: string
+  // Runs on a Gemini API key, not on a Google login.
+  keyed?: boolean
 }
 
 // Each mode is agy's own; what it asks about is refused, as a run with nobody at agy's prompt would.
@@ -134,7 +136,7 @@ export function acp(t: AcpTurn, onUpdate: (u: Update) => void) {
     .catch((e: Error) => {
       // agy asks its client to authenticate when nobody has signed in to it on this computer yet.
       parser.turn.error ??= /auth|sign.?in|log.?in|credential/i.test(e.message) && !/quota|limit/i.test(e.message)
-        ? 'Antigravity is not signed in. Run agy in a terminal once and sign in with Google, then try again.'
+        ? t.keyed ? `Antigravity could not use its Gemini API key, which you can change under Antigravity in Agents: ${e.message}` : 'Antigravity is not signed in'
         : e.message
     })
     .then(async () => {

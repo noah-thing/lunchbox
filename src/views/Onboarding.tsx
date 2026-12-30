@@ -10,6 +10,7 @@ import { flow } from '../App'
 import { desk, isDesktop, machine, short, useApp } from '../lib/desk'
 import { INSTALL } from '../lib/install'
 import { LocalSetupBox } from './Agents'
+import { SignIn } from '../ui/SignIn'
 
 const STEPS = 4
 const r = (i: number) => ({ '--i': i }) as CSSProperties
@@ -87,6 +88,8 @@ function Agents({ onNext, setLabel, setBusy }: { onNext: () => void; setLabel: (
   // What a local server said when it was started from here; there is no toast before the app opens.
   const [said, setSaid] = useState('')
   const cached = useApp((s) => s.agents)
+  const logins = useApp((s) => s.logins)
+  const locked = (a: AgentInfo) => logins.find((l) => l.agent === a.id)?.signedIn === false
   useEffect(() => {
     let alive = true
     setLabel(`looking for agents on ${machine()}`)
@@ -117,12 +120,12 @@ function Agents({ onNext, setLabel, setBusy }: { onNext: () => void; setLabel: (
   useEnter(onNext, settled)
   return (
     <div className="obpage">
-      <h1 className="rise" style={r(0)}>{!list ? 'Looking for your agents' : found.length ? `${found.filter((a) => a.ready).length} of ${found.length} agents ready` : 'No agents found yet'}</h1>
+      <h1 className="rise" style={r(0)}>{!list ? 'Looking for your agents' : found.length ? `${found.filter((a) => a.ready && !locked(a)).length} of ${found.length} agents ready` : 'No agents found yet'}</h1>
       <p className="rise" style={r(1)}>Each keeps its own login and plan. Lunchbox runs the real tool, with nothing in between.</p>
       <div className="agentlist">
         {!list && Array.from({ length: 3 }, (_, i) => <div key={i} className="arow ghost" style={r(i)}><i /><b /><span className="spacer" /><code /></div>)}
         {found.slice(0, shown).map((a) => {
-          const step = a.setup && !a.ready ? (!a.setup.running ? 'server off' : 'no chat model') : ''
+          const step = a.setup && !a.ready ? (!a.setup.running ? 'server off' : 'no chat model') : locked(a) ? 'not signed in' : ''
           return [
             <div key={a.id} className="arow">
               <Mark seed={a.mark} size={18} blink={1} />
@@ -130,7 +133,7 @@ function Agents({ onNext, setLabel, setBusy }: { onNext: () => void; setLabel: (
               <span className="spacer" />
               <code className={step ? 'todo' : ''}>{step || `${a.bin ?? a.via} ${a.version ?? ''}`}</code>
             </div>,
-            settled && step && a.id !== 'llamacpp' ? <div key={a.id + 'fix'} className="unfold obfix"><div><div className="obfixbox"><LocalSetupBox a={a} say={(t) => { setSaid(t); rescan() }} /></div></div></div> : null,
+            settled && step && a.id !== 'llamacpp' ? <div key={a.id + 'fix'} className="unfold obfix"><div><div className="obfixbox">{a.setup ? <LocalSetupBox a={a} say={(t) => { setSaid(t); rescan() }} /> : <SignIn agent={a.id} />}</div></div></div> : null,
           ]
         })}
         {settled && missing.length > 0 && (

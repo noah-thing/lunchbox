@@ -25,7 +25,7 @@ function readJson<T>(file: string, fallback: T): T {
   } catch { return fallback }
 }
 
-function writeJson(file: string, value: unknown, mode?: number) {
+export function writeJson(file: string, value: unknown, mode?: number) {
   writeText(file, JSON.stringify(value, null, 1), mode)
 }
 

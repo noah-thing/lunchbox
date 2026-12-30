@@ -15,10 +15,30 @@ const STYLES: { id: StackMode; name: string; line: string }[] = [
   { id: 'even', name: 'Evenly', line: 'Uses whichever account has been used least, so all of them drain together.' },
 ]
 
-const WHAT: Record<string, { add: string; person: string; hint?: string }> = {
+const WHAT: Record<string, { add: string; person: string }> = {
   'login:codex': { add: 'Add a ChatGPT account', person: 'ChatGPT account' },
   'login:claude': { add: 'Add a Claude account', person: 'Claude account' },
   'login:grok': { add: 'Add a Grok account', person: 'Grok account' },
+}
+
+// What each provider's own terms say about a second account, read on 30 December 2026. Shown where
+// one is added, so nobody finds out afterwards.
+const TERMS: Record<string, { line: string; url: string }> = {
+  'login:codex': { line: 'You may have more than one ChatGPT account. OpenAI’s terms forbid sharing one and getting around its usage limits, and it can close accounts that do.', url: 'https://openai.com/policies/terms-of-use/' },
+  'login:claude': { line: 'Anthropic’s terms forbid sharing an account, and Claude plans are sized for one person’s ordinary use. They do not say whether you may switch between two of your own.', url: 'https://code.claude.com/docs/en/legal-and-compliance' },
+  'login:grok': { line: 'Read xAI’s terms on accounts and limits before you add a second one.', url: 'https://x.ai/legal/terms-of-service' },
+  'key:openai': { line: 'OpenAI’s terms forbid getting around its API limits. Its limits are per organization, so a second key in the same one adds nothing.', url: 'https://openai.com/policies/services-agreement/' },
+  'key:google': { line: 'Google’s terms forbid getting around its API limits. Its limits are per project, so a second key in the same one adds nothing.', url: 'https://developers.google.com/terms' },
+}
+
+function Terms({ stack }: { stack: Stack }) {
+  const t = TERMS[stack.id]
+  if (!stack.accounts.length) return null
+  return (
+    <p className="seatterms">
+      {t ? <>{t.line} <a href={t.url} target="_blank" rel="noreferrer">Read the terms</a></> : 'Add only accounts that are yours, and check what the provider’s terms say about using several.'}
+    </p>
+  )
 }
 
 export function Stacks({ go, say }: { go: (v: View) => void; say: (t: string) => void }) {
@@ -73,6 +93,9 @@ export function Stacks({ go, say }: { go: (v: View) => void; say: (t: string) =>
             </div>
           </section>
         )}
+        <p className="hint rise" style={{ '--i': live.length + 4 } as CSSProperties}>
+          Stack only accounts that are yours. Every account stays under its provider’s own terms, some of which limit using several to get past a limit, and the provider decides what happens to an account that breaks them. To keep two accounts apart, give each its own folders.
+        </p>
         <p className="hint rise" style={{ '--i': live.length + 4 } as CSSProperties}>
           Antigravity stacks Gemini API keys once it runs on one. Its Google sign in cannot be stacked: Antigravity keeps one Google login for the whole computer, and Google does not allow switching accounts automatically. A tool that is not here yet can be added in <button className="linkbtn" onClick={() => go({ name: 'agents' })}>Agents</button> as a connector, then stacked here.
         </p>
@@ -138,7 +161,8 @@ function AccountRow({ stack, a, n, say }: { stack: Stack; a: Account; n: number;
   }
   const state = a.off ? { text: 'Paused', tone: 'off' }
     : a.broken ? { text: a.broken, tone: 'bad' }
-    : a.kind === 'login' && a.signedIn === false ? { text: 'Not signed in', tone: 'bad' }
+    : stack.signing?.id === a.id && !stack.signing.error ? { text: 'Signing in', tone: 'off' }
+    : a.kind === 'login' && a.signedIn === false ? { text: 'Not signed in', tone: 'warn' }
     : a.cooling ? { text: `Back at ${clock(a.cooling)}`, tone: 'off' }
     : a.busy ? { text: a.busy > 1 ? `${a.busy} turns` : 'Working', tone: 'live' }
     : stack.next === a.id ? { text: 'Next', tone: '' }
@@ -151,7 +175,7 @@ function AccountRow({ stack, a, n, say }: { stack: Stack; a: Account; n: number;
         {naming
           ? <Rename value={a.label} done={(label) => { setNaming(false); if (label && label !== a.label) call('stack:update', { label }) }} />
           : <b onDoubleClick={() => setNaming(true)} title="Double click to rename">{a.label}{a.id === 'main' && <em className="maintag">Own</em>}{stack.prefer === a.id && <em className="maintag">First</em>}</b>}
-        <span className="mono">{sub || (a.kind === 'login' ? 'Checking who is signed in' : '')}</span>
+        <span className="mono">{sub || (a.kind === 'login' && a.signedIn === undefined ? 'Checking who is signed in' : a.signedIn === false ? 'Nobody yet' : '')}</span>
         {!!a.only?.length && <span className="seatonly">Only in {a.only.map(where).join(', ')}</span>}
         {a.shares && <span className="seatonly">Same organization as {a.shares}, so it shares that key’s limits and adds no room</span>}
       </span>
@@ -179,8 +203,8 @@ function AccountRow({ stack, a, n, say }: { stack: Stack; a: Account; n: number;
             {!!a.only?.length && <button className="item" onClick={() => { close(); call('stack:update', { only: [] }) }}><span className="grow"><b>Use it everywhere</b></span></button>}
             {a.id !== 'main' && <button className="item" onClick={() => { close(); call('stack:update', { off: !a.off }) }}><span className="grow"><b>{a.off ? 'Resume' : 'Pause'}</b><span>{a.off ? 'Back in the rotation' : 'Keep it, but take no turns'}</span></span></button>}
             {(a.broken || a.cooling || a.kind === 'login') && <button className="item" onClick={() => { close(); call('stack:check') }}><span className="grow"><b>Check again</b></span></button>}
-            {a.kind === 'login' && a.id !== 'main' && a.signedIn === false && <button className="item" onClick={() => { close(); call('stack:sign-in') }}><span className="grow"><b>Sign in again</b></span></button>}
-            {!(a.kind === 'login' && a.id === 'main') && (
+            {a.kind === 'login' && (a.signedIn === false || a.broken) && <button className="item" onClick={() => { close(); call('stack:sign-in') }}><span className="grow"><b>Sign in again</b></span></button>}
+            {(a.id !== 'main' || a.kind === 'key') && (
               <button className="item danger" onClick={() => { close(); call('stack:remove') }}>
                 <span className="grow"><b>Remove</b><span>{a.kind === 'login' ? 'Signs this account out of Lunchbox' : a.id === 'main' ? 'The next key becomes the agent’s own' : 'The key is deleted from this computer'}</span></span>
               </button>
@@ -197,7 +221,7 @@ function Rename({ value, done }: { value: string; done: (v: string) => void }) {
   const box = useRef<HTMLInputElement>(null)
   useEffect(() => { box.current?.select() }, [])
   return <input ref={box} className="input seatname" value={v} autoFocus onChange={(e) => setV(e.target.value)} onBlur={() => done(v.trim())}
-    onKeyDown={(e) => { if (e.key === 'Enter') done(v.trim()); if (e.key === 'Escape') done(value) }} />
+    onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) done(v.trim()); if (e.key === 'Escape') done(value) }} />
 }
 
 function AddKey({ stack, done, say }: { stack: Stack; done: () => void; say: (t: string) => void }) {
@@ -218,9 +242,10 @@ function AddKey({ stack, done, say }: { stack: Stack; done: () => void; say: (t:
     <div className="setting seatadd">
       <span className="seatno">{String(stack.accounts.length + 1).padStart(2, '0')}</span>
       <input className="input" placeholder={first ? 'Name, like Personal' : 'Name, like Work'} value={label} onChange={(e) => setLabel(e.target.value)} />
-      <input className="input mono grow" type="password" placeholder="Paste the API key" value={key} autoFocus onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') add(); if (e.key === 'Escape') done() }} />
+      <input className="input mono grow" type="password" placeholder="Paste the API key" value={key} autoFocus onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) add(); if (e.key === 'Escape') done() }} />
       <button className="btn small" disabled={!key.trim() || busy} onClick={add}>{busy ? <><Loader size={10} />Checking</> : 'Add'}</button>
       <button className="btn small quiet" onClick={done}>Cancel</button>
+      <Terms stack={stack} />
     </div>
   )
 }
@@ -251,16 +276,18 @@ function AddLogin({ stack, done, say }: { stack: Stack; done: () => void; say: (
   const [label, setLabel] = useState('')
   const [busy, setBusy] = useState(false)
   const start = async () => {
+    if (busy) return
     setBusy(true)
     try { await desk.call('stack:add-login', stack.agent, label); done() } catch (e) { say(reason(e)) } finally { setBusy(false) }
   }
   return (
     <div className="setting seatadd">
       <span className="seatno">{String(stack.accounts.length + 1).padStart(2, '0')}</span>
-      <input className="input grow" placeholder="Name, like Work" value={label} autoFocus onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') start(); if (e.key === 'Escape') done() }} />
+      <input className="input grow" placeholder="Name, like Work" value={label} autoFocus onChange={(e) => setLabel(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) start(); if (e.key === 'Escape') done() }} />
       <span className="hint">Your browser opens to sign in to another {WHAT[stack.id]?.person ?? 'account'}.</span>
       <button className="btn small" disabled={busy} onClick={start}>{busy ? <Loader size={10} /> : 'Sign in'}</button>
       <button className="btn small quiet" onClick={done}>Cancel</button>
+      <Terms stack={stack} />
     </div>
   )
 }
@@ -282,12 +309,12 @@ function Signing({ stack, say }: { stack: Stack; say: (t: string) => void }) {
       </span>
       {g.code && !g.error && (
         <>
-          <input className="input mono" placeholder="Paste the code" value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') send() }} />
+          <input className="input mono" placeholder="Paste the code" value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && code.trim()) send() }} />
           <button className="btn small" disabled={!code.trim()} onClick={send}>Send</button>
         </>
       )}
-      {g.url && !g.error && <a className="btn small quiet" href={g.url} target="_blank" rel="noreferrer">Open the page</a>}
-      {g.error && <button className="btn small" onClick={() => desk.call('stack:sign-in', stack.id, g.id).catch((e) => say(reason(e)))}>Try again</button>}
+      {g.url && !g.error && <a className="btn small quiet" href={g.url} target="_blank" rel="noreferrer">Open the page again</a>}
+      {(g.error || !g.url) && <button className={`btn small${g.error ? '' : ' quiet'}`} onClick={() => desk.call('stack:sign-in', stack.id, g.id).catch((e: unknown) => say(reason(e)))}>{g.error ? 'Try again' : 'Open the page again'}</button>}
       <button className="btn small quiet" onClick={() => desk.call('stack:cancel', stack.id)}>{g.error ? 'Close' : 'Cancel'}</button>
     </div>
   )

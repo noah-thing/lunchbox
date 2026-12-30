@@ -165,8 +165,9 @@ export function accountLimits(agent: string, home: string) {
 }
 
 // What the router weighs: the window closest to full, and when it resets.
-export function pressure(l: PlanLimits | null) {
-  const w = l?.windows.filter((x) => x.unit !== 'requests').sort((a, b) => b.used - a.used)[0]
+// A window for another model than the one the agent runs does not hold it back.
+export function pressure(l: PlanLimits | null, model = '') {
+  const w = l?.windows.filter((x) => x.unit !== 'requests' && (!modelOf(x) || model.toLowerCase().includes(modelOf(x)!))).sort((a, b) => b.used - a.used)[0]
   return w ? { used: w.used, resets: w.resets, plan: l!.plan } : { plan: l?.plan }
 }
 
@@ -259,7 +260,9 @@ export class Limits {
   private busy = false
   private saved = 0
 
-  constructor(private store: Store, private emit: (l: Record<string, PlanLimits>) => void, private present: () => string[]) {
+  // out says until when an agent whose own plan is full cannot work: 0 when it has another account
+  // that can.
+  constructor(private store: Store, private emit: (l: Record<string, PlanLimits>) => void, private present: () => string[], private out: (id: string, until: number) => number = (_id, until) => until) {
     // Tallies from before cost was counted are read again from the start.
     for (const id of ['claude', 'codex']) {
       const t = json<Tally & { v?: number }>(join(store.dir, `tally-${id}.json`))
@@ -353,9 +356,13 @@ export class Limits {
     const full = fullWindows(l, this.store.settings.models[id])
     const spent = this.store.spent[id]
     if (full.length || l.reached) {
-      const until = Math.max(...full.map((w) => w.resets!), Date.now() + HOUR)
-      this.store.spent[id] = { until, reason: 'plan limit reached' }
-      return spent?.until !== until || spent.reason !== 'plan limit reached'
+      const until = this.out(id, full.length ? Math.max(...full.map((w) => w.resets!)) : Date.now() + HOUR)
+      if (until) {
+        this.store.spent[id] = { until, reason: 'plan limit reached' }
+        return spent?.until !== until || spent.reason !== 'plan limit reached'
+      }
+      if (spent) delete this.store.spent[id]
+      return !!spent
     }
     if (spent?.reason === 'plan limit reached' && l.windows.length && !l.error) {
       delete this.store.spent[id]

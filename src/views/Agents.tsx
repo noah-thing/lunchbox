@@ -5,6 +5,7 @@ import { clock, desk, money, reason, reload, tokens, unavailable, useApp } from 
 import { addOpenCode, ConnectorSheet, hasOpenCode, OPENCODE_INSTALL, openCodeFound, removeConnector } from './Connect'
 import type { Connector } from '../../shared/types'
 import { INSTALL } from '../lib/install'
+import { SignIn, useLogin } from '../ui/SignIn'
 
 const GROUPS: { via: AgentInfo['via'][]; title: string; line: string }[] = [
   { via: ['cli'], title: 'On this computer', line: 'Command line agents with their own login and plan. Lunchbox runs the real tool.' },
@@ -86,7 +87,9 @@ function AgentRow({ a, i, open, toggle, say, extra }: { a: AgentInfo; i: number;
     const t = setTimeout(() => setShown(false), 200)
     return () => clearTimeout(t)
   }, [open])
-  const state = !a.found ? (a.via === 'api' ? 'No key' : a.note ? 'Does not start' : 'Not installed') : s && !s.running ? 'Not running' : s && !a.ready ? 'No chat model' : why ? 'Unavailable' : 'Ready'
+  const login = useLogin(a.id)
+  const out = a.found && login?.signedIn === false
+  const state = !a.found ? (a.via === 'api' ? 'No key' : a.note ? 'Does not start' : 'Not installed') : s && !s.running ? 'Not running' : s && !a.ready ? 'No chat model' : why ? 'Unavailable' : out ? 'Not signed in' : 'Ready'
   return (
     <div className={`agent${open ? ' open' : ''}${a.found ? '' : ' missing'}`} style={{ '--i': i } as CSSProperties}>
       <button className="agenthead" onClick={toggle} aria-expanded={open}>
@@ -95,13 +98,14 @@ function AgentRow({ a, i, open, toggle, say, extra }: { a: AgentInfo; i: number;
         <span className="grow agood">{why && a.found ? why : a.good}</span>
         <span className="aleft">
           {budget > 0 ? <Meter value={Math.max(0, 1 - (today?.cost ?? 0) / budget)} cells={14} tone={(today?.cost ?? 0) > budget * 0.75 ? 'warn' : undefined} /> : null}
-          <span>{today ? `${tokens(today.input + today.output + today.cached)} today${today.cost ? `, ${money(today.cost)}` : ''}` : state}</span>
+          <span>{today && !out ? `${tokens(today.input + today.output + today.cached)} today${today.cost ? `, ${money(today.cost)}` : ''}` : state}</span>
         </span>
       </button>
       {(open || shown) && (
         <div className={`agentfold${open ? '' : ' closing'}`}><div><div className="agentbody">
           {a.note && !(a.id === 'antigravity' && a.found) && <p className="anote">{a.note}</p>}
           {a.setup && <LocalSetupBox a={a} say={say} />}
+          {a.found && login && <div className="signfield"><span>Login</span><SignIn agent={a.id} swap /></div>}
           {!a.found && a.via === 'cli' && !a.note && <InstallBox a={a} />}
           {a.via === 'api' && PROVIDER[a.id] && <KeyField a={a} say={say} />}
           {a.id === 'antigravity' && a.found && <AgyKey a={a} say={say} />}
@@ -145,7 +149,7 @@ function InstallBox({ a }: { a: AgentInfo }) {
   const copy = () => { navigator.clipboard.writeText(how.cmd!); setCopied(true); setTimeout(() => setCopied(false), 1400) }
   return (
     <div className="localbox">
-      <p>{a.name} is not on this computer yet. {a.id === 'antigravity' ? 'Run this in a terminal, then run agy once to sign in with Google, and press Check again.' : how.cmd ? 'Run this in a terminal, sign in there once, and press Check again.' : 'Install it, sign in once, and press Check again.'}</p>
+      <p>{a.name} is not on this computer yet. {how.cmd ? 'Run this in a terminal and press Check again. Then you can sign in from here.' : 'Install it and press Check again. Then you can sign in from here.'}</p>
       <div className="row">
         {how.cmd && <button className="installcmd" onClick={copy} title="Copy">{copied ? 'copied' : `$ ${how.cmd}`}</button>}
         <a className="hint" href={how.url} target="_blank" rel="noreferrer">{site}</a>

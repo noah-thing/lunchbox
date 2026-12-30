@@ -18,6 +18,7 @@ import { Notices } from './ui/Notices'
 import { rove } from './ui/Access'
 import { Guard } from './ui/Guard'
 import { openReport, type ReportOpen } from './lib/report'
+import { SignInSheet } from './ui/SignIn'
 import { Savings } from './views/Savings'
 import { FreeModels } from './views/Free'
 import { Library } from './views/Library'
@@ -126,6 +127,12 @@ export function App() {
     const open = (e: Event) => setReport((e as CustomEvent<ReportOpen>).detail ?? {})
     addEventListener('lb:report', open)
     return () => removeEventListener('lb:report', open)
+  }, [])
+  const [signing, setSigning] = useState<{ agent?: string } | null>(null)
+  useEffect(() => {
+    const open = (e: Event) => setSigning({ agent: (e as CustomEvent<string | undefined>).detail || undefined })
+    addEventListener('lb:signin', open)
+    return () => removeEventListener('lb:signin', open)
   }, [])
   const [access, setAccessState] = useState<Access>(() => { const a = saved<Access>('access', 'workspace'); return ACCESS.some((x) => x.id === a) ? a : 'workspace' })
   const [workspace, setWorkspaceState] = useState<string>(() => { const w = saved<unknown>('workspace', ''); return typeof w === 'string' ? w : '' })
@@ -403,6 +410,7 @@ export function App() {
       <Notices />
       {ctx && <RoomContext key={ctx.room.id + ctx.x + ctx.y} {...ctx} close={() => setCtx(null)} say={say} />}
       {importing && <ImportSheet close={() => setImporting(false)} open={(id) => go({ name: 'room', id })} say={say} />}
+      {signing && <SignInSheet agent={signing.agent} close={() => setSigning(null)} />}
       {report && <ReportSheet open={report} close={() => setReport(null)} say={say} />}
       {palette && <Palette commands={commands} close={() => openPalette(false)} openHit={openHit} anchor={searchButton} />}
       {toast && (

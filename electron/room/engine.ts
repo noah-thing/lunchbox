@@ -12,6 +12,7 @@ import { DESIGN_SOURCES, DIRECTION, directionGist, spark, studioChecks } from '.
 import { describe as schedule } from '../../shared/flow'
 import { detect, run, stackOf, type Result } from '../agents'
 import type { Seat, Stacks } from '../stack'
+import { NO_CREDIT, signedOut } from '../../shared/wall'
 import { plain } from '../agents/parse'
 import type { Guard, Hands, Tool, Watch } from '../hands'
 import { rates } from '../../shared/prices'
@@ -66,7 +67,7 @@ export function answerOf(r: Pick<Result, 'text' | 'final'>, helping: boolean) {
 }
 
 // A key the provider refused or a login that lapsed: that account is out, the agent is not.
-const refused = (error: string) => /\b401\b|\b403\b|invalid.{0,20}(api )?key|incorrect api key|unauthori[sz]ed|not (signed|logged) in|log ?in again|sign ?in again|expired|authenticat/i.test(error)
+const refused = (who: string, error: string) => signedOut(who, error) || NO_CREDIT.test(error) || /\b401\b|\b403\b|invalid.{0,20}(api )?key|incorrect api key|unauthori[sz]ed|not (signed|logged) in|log ?in again|sign ?in again|expired|authenticat/i.test(error)
 const within = (ctx: Ctx) => (ctx.host ? { inside: { turn: ctx.host.turn, mark: ctx.host.mark() } } : {})
 type Said = { who: string; text: string; asks: { to: string; ask: string }[] }
 
@@ -155,7 +156,8 @@ export class Engine {
   private agent = (id: string) => this.agents.find((a) => a.id === id)
   private name = (id: string) => this.agent(id)?.short ?? id
 
-  why(id: string): string | null {
+  // folder adds what holds for a room there: which of an agent's accounts it may use.
+  why(id: string, folder?: string): string | null {
     const a = this.agent(id)
     if (!a) return 'is not set up'
     if (this.store.settings.disabled.includes(id)) return 'is turned off'
@@ -164,7 +166,12 @@ export class Engine {
     if (spent && spent.until > Date.now()) return 'is out until it resets'
     const budget = this.store.settings.budgets[id]
     if (budget > 0 && (this.store.totals().today[id]?.cost ?? 0) >= budget) return 'is over today\'s budget'
-    return null
+    return (folder && this.stacks?.out(stackOf(id), folder)?.why) || null
+  }
+
+  private until(id: string, folder: string) {
+    const spent = this.store.spent[id]?.until
+    return spent && spent > Date.now() ? spent : this.stacks?.out(stackOf(id), folder)?.until
   }
 
   // The next crewmate who can take the work, in crew order, preferring one with the same hands.
@@ -174,7 +181,7 @@ export class Engine {
     const needTools = this.agent(from)?.tools
     const order = [...meta.crew.slice(meta.crew.indexOf(from) + 1), ...meta.crew.slice(0, Math.max(0, meta.crew.indexOf(from)))]
     const outside = this.agents.filter((a) => !meta.crew.includes(a.id) && a.ready).map((a) => a.id)
-    const ok = [...order, ...outside].filter((id) => id !== from && id !== asker && !tried?.has(id) && !this.why(id))
+    const ok = [...order, ...outside].filter((id) => id !== from && id !== asker && !tried?.has(id) && !this.why(id, meta.workspace))
     return ok.find((id) => !needTools || this.agent(id)?.tools) ?? ok[0] ?? null
   }
 
@@ -318,7 +325,7 @@ export class Engine {
     const r = await this.snaps.restore(meta.workspace, ref)
     const said = this.store.events(room).find((e) => e.id === target.event)
     const what = said?.kind === 'you' ? `before “${title(said.text)}”` : 'where it was before the rewind'
-    this.add(room, { kind: 'note', text: `Put the folder back ${what}.${r.removed ? ` ${r.removed} new file${r.removed > 1 ? 's were' : ' was'} removed.` : ''}`, undo: r.undo })
+    this.add(room, { kind: 'note', text: `Put the folder back ${what}.${r.removed ? ` ${r.removed} new file${r.removed > 1 ? 's were' : ' was'} removed.` : ''}${r.kept.length ? ` ${r.kept.join(', ')} ${r.kept.length > 1 ? 'are' : 'is'} too large for checkpoints, so ${r.kept.length > 1 ? 'they were' : 'it was'} left as ${r.kept.length > 1 ? 'they are' : 'it is'}.` : ''}`, undo: r.undo })
     return r
   }
 
@@ -519,7 +526,7 @@ export class Engine {
     // A timer that fires late, after the computer slept, finds the cache gone: a ping would then
     // pay to write it all again for nobody.
     const gone = !meta || meta.archived || meta.sessions[who] !== w.session || this.store.settings.saving?.warm === false || Date.now() > lapses - 5000
-    if (gone || this.why(who)) return this.cool(room, who)
+    if (gone || this.why(who) || (w.seat && this.stacks && !this.stacks.works(w.seat))) return this.cool(room, who)
     const saving = this.store.settings.saving ?? {}
     const grant = this.hands?.grant(w.tools, { kind: 'refuse' })
     const running = run(who, {
@@ -644,7 +651,7 @@ export class Engine {
     const ctx: Ctx = { gen, hops: { n: 0 }, main }
     if (arena) {
       const id = uid()
-      const crew = meta.crew.filter((c) => !this.why(c))
+      const crew = meta.crew.filter((c) => !this.why(c, meta.workspace))
       if (!crew.length) this.add(room, { kind: 'note', tone: 'warn', text: 'Nobody in the crew can answer right now. Each agent is out, turned off or over its budget; see Pool for when they are back.' })
       await Promise.all(crew.map((who) => this.turn(room, who, { kind: 'reply' }, access, { ...ctx, arena: id })))
     } else {
@@ -734,6 +741,14 @@ export class Engine {
     } else if (a.type === 'retry') {
       this.enqueue(room, async (gen) => { await this.conversation(room, a.who, { kind: 'retry', tools: a.tools }, access, { gen, hops: { n: 0 }, allow: a.tools, main: this.main(this.store.room(room)) }); this.settle(room) })
     }
+    this.changed(room)
+  }
+
+  // Gives an agent the work it had to leave, once what kept it from it is put right: a sign in.
+  again(room: string, ref: string, access: Access) {
+    const e = this.store.events(room).find((x) => x.id === ref)
+    if (e?.kind !== 'wall') return
+    this.enqueue(room, async (gen) => { await this.conversation(room, e.from, { kind: 'reply' }, access, { gen, hops: { n: 0 }, main: this.main(this.store.room(room)) }); this.settle(room) })
     this.changed(room)
   }
 
@@ -890,11 +905,11 @@ export class Engine {
   private async turn(room: string, who: string, task: Task, access: Access, ctx: Ctx): Promise<Said | null> {
     const meta = this.store.room(room)
     if (!meta || (this.gens.get(room) ?? 0) !== ctx.gen) return null
-    const blocked = this.why(who)
+    const blocked = this.why(who, meta.workspace)
     if (blocked) {
       const next = ctx.arena ? null : this.fallback(meta, who, task.kind === 'answer' || task.kind === 'job' ? task.from : undefined, ctx.tried)
       if (next && ctx.main === who) ctx.main = next
-      this.add(room, { kind: 'wall', from: who, to: next ?? '', arena: ctx.arena, reason: blocked, until: this.store.spent[who]?.until, ...within(ctx) })
+      this.add(room, { kind: 'wall', from: who, to: next ?? '', arena: ctx.arena, reason: blocked, until: this.until(who, meta.workspace), ...within(ctx) })
       if (!next || ++ctx.hops.n > this.maxHops()) return null
       return this.turn(room, next, task, access, ctx)
     }
@@ -915,7 +930,7 @@ export class Engine {
     const upto = events.length
     // Crewmates who are out right now are named in the request, not the protocol, so the cached
     // protocol stays the same when someone hits a limit and comes back.
-    const out = meta.crew.filter((id) => id !== who && this.why(id)).map(this.name)
+    const out = meta.crew.filter((id) => id !== who && this.why(id, meta.workspace)).map(this.name)
     // The checklist goes with the person's message once: not again on a continue or a retry of it.
     const asked = meta.studio && task.kind !== 'continue' && task.kind !== 'retry' ? events.findLast((e) => e.kind === 'you') : undefined
     const checks = asked?.kind === 'you' ? studioChecks(task.kind === 'answer' || task.kind === 'job' ? `${asked.text}\n${task.kind === 'answer' ? task.ask : task.job}` : asked.text) : ''
@@ -1162,7 +1177,13 @@ export class Engine {
     if (!r.text && (r.limit || r.error)) {
       if (r.error) r.error = plain(r.error)
       if (r.limit) { if (this.rest(who, seat, r.limit.until, meta.workspace)) this.store.spent[who] = { until: this.stacks?.back(stackOf(who)) || r.limit.until, reason: r.error ?? 'limit' } }
-      else if (!(seat && refused(r.error!) && this.stacks?.broke(seat, r.error!, meta.workspace))) this.store.health[who] = r.error!
+      else {
+        const out = signedOut(who, r.error!)
+        const spare = seat && refused(who, r.error!) && this.stacks?.broke(seat, r.error!, meta.workspace)
+        // Who is signed in is shown by itself, where it can be put right, not as the agent's last error.
+        if (out) this.stacks?.lapsed(stackOf(who) ?? `login:${who}`, seat?.id)
+        else if (!spare) this.store.health[who] = r.error!
+      }
       this.store.saveState()
       if (r.limit) this.hooks.emit('ledger', this.ledger())
       else this.refresh()
@@ -1245,7 +1266,7 @@ export class Engine {
   private handOn(room: string, meta: RoomMeta, who: string, task: Task, access: Access, ctx: Ctx, reason: string, until?: number, seat: Seat | null = null): Promise<Said | null> | null {
     // Another account in the agent's own stack carries on first, with the same memory.
     const next = seat && this.stacks?.pick(seat.stack, undefined, meta.workspace)
-    if (next && next.id !== seat.id && (until !== undefined || refused(reason)) && ++ctx.hops.n <= this.maxHops()) {
+    if (next && next.id !== seat.id && (until !== undefined || refused(who, reason)) && ++ctx.hops.n <= this.maxHops()) {
       this.add(room, { kind: 'wall', from: who, to: who, until, reason, seats: [seat.label, next.label], arena: ctx.arena, ...within(ctx) })
       return this.turn(room, who, task, access, ctx)
     }
@@ -1256,7 +1277,7 @@ export class Engine {
   private rest(who: string, seat: Seat | null, until: number, folder: string) {
     if (!seat || !this.stacks || this.stacks.size(seat.stack) < 2) return true
     this.stacks.cool(seat, until, folder)
-    return !this.stacks.pick(seat.stack)
+    return !this.stacks.alive(seat.stack)
   }
 
   private passOn(room: string, meta: RoomMeta, who: string, task: Task, access: Access, ctx: Ctx, reason: string, until?: number): Promise<Said | null> | null {

@@ -423,4 +423,9 @@ export type Account = {
 }
 // next is the account a new room would sit on now.
 export type StackMode = 'auto' | 'order' | 'even'
-export type Stack = { id: string; name: string; agent?: string; kind: 'key' | 'login' | 'env'; accounts: Account[]; mode: StackMode; prefer?: string; next?: string; signing?: { id: string; url?: string; code?: boolean; error?: string } }
+// Several agents can share one key, as Antigravity and the Gemini API do; agents names them all.
+export type Stack = { id: string; name: string; agent?: string; agents?: string[]; kind: 'key' | 'login' | 'env'; accounts: Account[]; mode: StackMode; prefer?: string; next?: string; signing?: { id: string; url?: string; code?: boolean; error?: string } }
+
+// Who a command line agent is signed in as on this computer, and its sign in while one is open.
+// since is when it was last seen to become signed in; signedIn is unset until it was asked.
+export type Login = { agent: string; name: string; signedIn?: boolean; since?: number; who?: string; plan?: string; command: string; signing?: Stack['signing'] }

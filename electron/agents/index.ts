@@ -342,7 +342,7 @@ export async function detect(keys: Record<string, string>, models: Record<string
 
 // What Claude Code's --model takes: its short names follow the newest of each line, the full ids
 // pin a version. Anything else typed in the field is passed through as is.
-const CLAUDE_MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+const CLAUDE_MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5']
 
 // Antigravity runs on the person's own Google login, or on a Gemini API key when its settings name
 // the gemini provider; the key is then passed as GEMINI_API_KEY, which agy needs as well.
@@ -539,6 +539,7 @@ export function run(id: string, input: Input, keys: Record<string, string>, onUp
       try {
         const u = spec.parser.line(JSON.parse(raw))
         if (u) onUpdate(u)
+        if (spec.parser.turn.lost) { over = true; stop(proc) }
       } catch {}
     })
     // A turn runs until it ends or is stopped, unless the person set a time limit.
@@ -563,7 +564,7 @@ export function run(id: string, input: Input, keys: Record<string, string>, onUp
     const base = await env()
     const key = agyKeyMode() ? input.seat?.key ?? agyKey(keys) : ''
     const t = acp({
-      path, cwd: input.cwd, access: input.access, allow: input.allow, session: input.session, model: input.model, effort: input.effort, hands: input.hands,
+      path, cwd: input.cwd, access: input.access, allow: input.allow, session: input.session, model: input.model, effort: input.effort, hands: input.hands, keyed: agyKeyMode(),
       env: { ...base, ...(key ? { GEMINI_API_KEY: key } : {}), ...input.env, ...(input.front ? { PATH: `${input.front}${delimiter}${base.PATH}` } : {}) },
       prompt: prompt(input), full: `${input.system}\n\n${input.prompt}`,
     }, onUpdate)

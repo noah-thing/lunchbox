@@ -3,12 +3,13 @@ import { Mark, Thumb } from '../ui/bits'
 import { Menu, ModePicker } from '../ui/Access'
 import { CrewMenu } from '../ui/ModelPicker'
 import { IconClip, IconClose, IconSplit, IconStudio, IconStop, IconUp } from '../ui/icons'
-import { agentOf, desk, machine, unavailable, useApp, type Access } from '../lib/desk'
+import { agentOf, desk, machine, stackFor, unavailable, useApp, type Access } from '../lib/desk'
 import { lowOn } from '../lib/low'
 import { follow } from '../lib/fit'
 import { PLAYBOOKS, fillPlaybook } from '../../shared/skills'
 import { addOpenCode, hasOpenCode, openCodeFound } from './Connect'
 import { draftOf, remember, saveDraft, sentIn } from '../lib/drafts'
+import { openSignIn } from '../ui/SignIn'
 
 
 type Suggestion = { key: string; label: string; hint: string; insert: string; mark?: string; run?: () => void }
@@ -77,6 +78,7 @@ export function Composer({ crew, setCrew, onSend, access, setAccess, busy = fals
   crewNow.current = crew
   const agents = useApp((s) => s.agents)
   const limits = useApp((s) => s.limits)
+  const stacks = useApp((s) => s.stacks)
   const connectors = useApp((s) => s.settings.connectors) ?? []
   const skills = useApp((s) => s.skills)
   const packs = useApp((s) => s.packs)
@@ -175,6 +177,15 @@ export function Composer({ crew, setCrew, onSend, access, setAccess, busy = fals
     if ((!text.trim() && !files.length) || sending.current) return
     sending.current = true
     let message = text.trim() || 'Have a look at the attached files.'
+    // /login means an agent's own login, which no message can reach: "/login codex", "@claude /login".
+    const login = message.match(/^(?:@?([\w-]+)[,:]?\s+)?\/(?:login|signin|sign-in)(?:\s+@?([\w-]+))?$/i)
+    if (login) {
+      const named = (login[2] ?? login[1] ?? '').toLowerCase()
+      openSignIn(agents.find((a) => a.id === named || a.short.toLowerCase() === named)?.id ?? crew[0])
+      setText('')
+      setCaret(0)
+      return
+    }
     // A slash command runs in Lunchbox, or becomes the instructions it stands for; an unknown one
     // goes as typed.
     const cmd = message.match(/^\/([\w:-]+)(?:\s+([\s\S]*))?$/)
@@ -193,7 +204,10 @@ export function Composer({ crew, setCrew, onSend, access, setAccess, busy = fals
     setCaret(0)
   }
   const ready = crew.filter((id) => !unavailable(agentOf(id, agents)))
-  const low = lowOn(ready, limits, (id) => agentOf(id, agents).short)
+  // Another account with room takes over by itself, so there is nothing to warn about.
+  const stack = stackFor(ready[0] ?? '', stacks)
+  const spare = stack?.accounts.some((a) => a.id !== 'main' && !a.off && !a.broken && !a.cooling && a.signedIn !== false && (a.used ?? 0) < 0.9)
+  const low = spare ? null : lowOn(ready, limits, (id) => agentOf(id, agents).short)
   const toggle = (id: string) => setCrew(crew.includes(id) ? (crew.length > 1 ? crew.filter((w) => w !== id) : crew) : [...crew, id])
   const listed = [...agents].filter((a) => a.found || crew.includes(a.id)).sort((a, b) => Number(!!unavailable(a)) - Number(!!unavailable(b)))
 
@@ -308,6 +322,7 @@ function builtins(setAccess: (a: Access) => void, setStudio: ((on: boolean) => v
     { key: 'b-auto', label: '/auto', hint: 'Lunchbox · Auto mode: agents work inside the folder', insert: '', run: () => setAccess('workspace') },
     { key: 'b-full', label: '/full', hint: 'Lunchbox · Full access to this computer', insert: '', run: () => setAccess('full') },
   ]
+  list.push({ key: 'b-login', label: '/login', hint: 'Lunchbox · Sign in to Claude Code, Codex, Grok or Antigravity', insert: '', run: () => openSignIn() })
   if (setStudio) list.push({ key: 'b-expert', label: '/expert', hint: `Lunchbox · Turn Expert ${studio ? 'off' : 'on'}`, insert: '', run: () => setStudio(!studio) })
   if (setArena) list.push({ key: 'b-side', label: '/side', hint: `Lunchbox · Side by side ${arena ? 'off' : 'on'}: several agents answer, you keep the best`, insert: '', run: () => setArena(!arena) })
   return list
