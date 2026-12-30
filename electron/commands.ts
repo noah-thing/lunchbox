@@ -106,10 +106,14 @@ function scan(folder?: string): AgentCommand[] {
 // sent to Claude Code is named, since Claude Code has it already; anyone else gets its text.
 export function expand(c: AgentCommand, args: string, to: string) {
   const parts = args.trim() ? args.trim().split(/\s+/) : []
-  const filled = c.body
-    .replace(/\$ARGUMENTS|\{\{args\}\}/g, args.trim())
-    .replace(/\$([1-9])/g, (_m, n: string) => parts[Number(n) - 1] ?? '')
-  const used = filled !== c.body
+  // In one pass, so a $5 in what was typed is not taken for a placeholder. One with nothing to
+  // fill it stays: it is as likely to be awk's.
+  let used = false
+  const filled = c.body.replace(/\$ARGUMENTS|\{\{args\}\}|\$([1-9])(?!\d)/g, (m, n?: string) => {
+    if (n && !parts[Number(n) - 1]) return m
+    used = true
+    return n ? parts[Number(n) - 1] : args.trim()
+  })
   const head = `/${c.name}${args.trim() ? ` ${args.trim()}` : ''}`
   if (c.kind === 'skill') {
     if (to === 'claude') return `${head}\n\nUse your ${c.name} skill for this.${args.trim() ? ` ${args.trim()}` : ''}`
