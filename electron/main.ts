@@ -23,7 +23,7 @@ import { Browser, type Device } from './browser'
 import { Toolbox } from './tools'
 import { Store, type Cipher } from './store'
 import { cancelPull, pull, start } from './local'
-import { accountLimits, fullWindows, Limits, observe, pressure } from './limits'
+import { accountLimits, fullWindows, Limits, observe, pressure, me } from './limits'
 import { allowed, claudeDir, found, read, resumes, room as roomFrom } from './import'
 import { Workshop } from './workshop'
 import { commands, expand } from './commands'
@@ -257,7 +257,7 @@ function wire() {
   h('agents', () => engine.agents)
   h('agents:refresh', () => { resetPath(); return engine.refresh() })
   h('limits', () => limits.get())
-  h('limits:refresh', () => limits.poll().then(() => limits.get()))
+  h('limits:refresh', () => limits.poll(undefined, 60e3).then(() => limits.get()))
   h('local:start', async (id: string) => {
     const r = await start(id)
     await engine.refresh()
@@ -720,6 +720,7 @@ app.whenReady().then(async () => {
     engine.refresh().catch(() => {})
     limits.poll(agent).catch(() => {})
   }
+  me.version = app.getVersion()
   limits = new Limits(store, (l) => {
     // The main login's plan is the one Limits reads; the router weighs it with the others.
     for (const id of Object.keys(LOGINS)) if (l[id]) gauge(id, 'main', l[id])

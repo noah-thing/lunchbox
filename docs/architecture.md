@@ -57,4 +57,4 @@ One process runs per profile, because two would write the same rooms over each o
 
 ## Data
 
-Each room is one `.jsonl` file of events in the app's user data folder. Settings, the ledger and plan readings sit next to them as JSON. Lunchbox sends data to the agents you use, to the company behind each login when it reads plan limits, and to a private repository when you send a bug report.
+Each room is one `.jsonl` file of events in the app's user data folder. Settings, the ledger and plan readings sit next to them as JSON. Lunchbox sends data to the agents you use, and to a private repository when you send a bug report.

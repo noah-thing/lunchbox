@@ -26,12 +26,13 @@ type Saved = { id: string; label: string; key?: string; home?: string; vars?: st
 // who is the name the person knows the account by; ident is what tells two accounts apart, a
 // ChatGPT workspace or a Claude organization, since one email can hold a personal and a work one.
 // since is when the account was last seen to become signed in.
-type Live = { busy: number; turns: number; last: number; cooling?: number; full?: boolean; broken?: string; brokenAt?: number; since?: number; used?: number; resets?: number; plan?: string; tier?: string; who?: string; ident?: string; was?: string; org?: string; signedIn?: boolean }
+type Live = { busy: number; turns: number; last: number; cooling?: number; full?: boolean; broken?: string; brokenAt?: number; since?: number; used?: number; resets?: number; plan?: string; tier?: string; who?: string; ident?: string; was?: string; org?: string; signedIn?: boolean; checked?: number }
 
 // Command line agents that keep a login per folder. Only what makes the tool feel like the
 // person's own is shared into a new account's folder; logins, sessions and history are not.
 // single: a tool with one login for the whole computer, which can be signed in to but not stacked.
-export const LOGINS: Record<string, { name: string; bin: string; home: string; base: () => string; login: string[]; status: string[]; share: string[]; unset: string[]; single?: boolean; alone?: boolean }> = {
+// online: its status goes to its provider, where the others only look on this computer.
+export const LOGINS: Record<string, { name: string; bin: string; home: string; base: () => string; login: string[]; status: string[]; share: string[]; unset: string[]; single?: boolean; alone?: boolean; online?: boolean }> = {
   codex: {
     name: 'Codex', bin: 'codex', home: 'CODEX_HOME', base: () => process.env.CODEX_HOME || join(homedir(), '.codex'),
     login: ['login'], status: ['login', 'status'], share: ['config.toml', 'AGENTS.md', 'prompts', 'skills', 'rules', 'hooks.json', '.hook-trust', 'plugins', 'memories'], unset: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
@@ -39,6 +40,7 @@ export const LOGINS: Record<string, { name: string; bin: string; home: string; b
   grok: {
     name: 'Grok Build', bin: 'grok', home: 'GROK_HOME', base: () => process.env.GROK_HOME || join(homedir(), '.grok'),
     login: ['login', '--oauth'], status: ['models'], share: ['config.toml', 'hooks', 'hooks-paths', 'installed-plugins', 'trusted_folders.toml', 'sandbox.toml', 'marketplace-cache'], unset: ['XAI_API_KEY', 'GROK_API_KEY'],
+    online: true,
   },
   claude: {
     name: 'Claude Code', bin: 'claude', home: 'CLAUDE_CONFIG_DIR', base: () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'),
@@ -289,7 +291,7 @@ export class Stacks {
 
   // A turn found the account signed out, whatever the tool's own status said before.
   lapsed(stack: string, id = 'main') {
-    Object.assign(this.state(stack, id), { signedIn: false, brokenAt: Date.now() })
+    Object.assign(this.state(stack, id), { signedIn: false, brokenAt: Date.now(), checked: undefined })
     this.changed()
   }
 
@@ -483,6 +485,11 @@ export class Stacks {
     if (!how) return true
     const s = id === 'main' ? undefined : this.saved[stack]?.find((x) => x.id === id)
     if (s?.home) same(agent, s.home)
+    const known = this.state(stack, id)
+    if (how.online) {
+      if (soft && known.checked && Date.now() - known.checked < RETRY && (known.signedIn || known.brokenAt)) return !!known.signedIn
+      known.checked = Date.now()
+    }
     const path = await which(how.bin)
     if (!path) return false
     const e: NodeJS.ProcessEnv = await env(s?.home ? { [how.home]: s.home } : {})

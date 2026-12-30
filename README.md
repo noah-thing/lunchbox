@@ -165,7 +165,7 @@ Lunchbox keeps its data on your computer.
 | API keys | The system keychain |
 | Agent logins | With each tool, untouched. Accounts you add in Stacks sign in through the tool as well, each in a folder of its own beside your settings |
 
-Each room is one `.jsonl` file you can open in any editor. To show plan limits, Lunchbox reads Claude's from Claude Code's own turns, and the others with the login each tool already has, which it sends only to the company that issued it. Settings has a switch to turn this off.
+Each room is one `.jsonl` file you can open in any editor. To show plan limits, Lunchbox reads what Claude Code and Codex note down as they work, and asks Codex and Grok Build themselves now and then. It never uses a login of theirs itself. Settings has a switch to turn this off.
 
 ## Development
 

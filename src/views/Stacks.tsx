@@ -63,7 +63,7 @@ export function Stacks({ go, say }: { go: (v: View) => void; say: (t: string) =>
       <div className="pagebody wide">
         <header className="pagehead rise">
           <h1>Stacks</h1>
-          <p>More than one account behind an agent, used as one. Rooms stay on the account their session lives on, work running at the same time spreads across accounts, and when one runs out the next carries on with the same memory.</p>
+          <p>Use more than one of your own accounts with an agent, such as work and personal. A room stays on the account its session lives on, work running at the same time spreads out, and when one account is used up the next carries on with the same memory.</p>
         </header>
 
         <div className="stats rise" style={{ '--i': 1 } as CSSProperties}>

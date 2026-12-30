@@ -85,7 +85,7 @@ await page.keyboard.press('Meta+n')
 await shot('21-light-new', 1200)
 
 // A dialog keeps the keyboard: Tab never leaves it, and closing it puts focus back on its button.
-await page.focus('.sbbeta')
+await page.focus('.sbfeedback')
 await page.keyboard.press('Enter')
 await page.waitForSelector('[role=dialog]')
 const inside = []
@@ -94,7 +94,7 @@ await page.keyboard.press('Escape')
 await page.waitForSelector('[role=dialog]', { state: 'detached' })
 await page.waitForTimeout(120)
 const back = await page.evaluate(() => document.activeElement?.className)
-if (!inside.every(Boolean) || back !== 'sbbeta') errors.push(`dialog focus: stayed inside ${inside.filter(Boolean).length}/14, came back to ${back}`)
+if (!inside.every(Boolean) || !back?.includes('sbfeedback')) errors.push(`dialog focus: stayed inside ${inside.filter(Boolean).length}/14, came back to ${back}`)
 
 console.log('errors', errors.length ? errors.join('\n') : 'none')
 if (errors.length) process.exitCode = 1

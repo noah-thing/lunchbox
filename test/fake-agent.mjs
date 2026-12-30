@@ -10,6 +10,26 @@ if (args[0] === '--version') {
   console.log(`${name} 1.0.0`)
   process.exit(0)
 }
+// The two ways a plan is asked for: codex app-server and grok agent stdio.
+if ((name === 'codex' && args[0] === 'app-server') || (name === 'grok' && args[0] === 'agent')) {
+  if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, JSON.stringify({ name, args, home: process.env.CODEX_HOME ?? process.env.GROK_HOME, key: !!process.env[name === 'codex' ? 'OPENAI_API_KEY' : 'XAI_API_KEY'] }) + '\n')
+  const resets = Math.floor(Date.now() / 1000) + 3600
+  const answers = {
+    initialize: {},
+    'account/rateLimits/read': { rateLimits: { planType: 'plus', primary: { usedPercent: 14, windowDurationMins: 300, resetsAt: resets }, secondary: { usedPercent: 7, windowDurationMins: 10080, resetsAt: resets }, rateLimitReachedType: null } },
+    '_x.ai/billing': { config: { creditUsagePercent: 30, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', end: new Date(resets * 1000).toISOString() } }, subscription_tier: 'SuperGrok' },
+  }
+  let buf = ''
+  process.stdin.on('data', (b) => {
+    buf += b
+    for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) {
+      const m = JSON.parse(buf.slice(0, i))
+      if (m.id) process.stdout.write(JSON.stringify({ id: m.id, result: answers[m.method] }) + '\n')
+    }
+  })
+  await new Promise((done) => process.stdin.on('end', done))
+  process.exit(0)
+}
 // FAKE_LOGIN=<folder>: signed out, in the words each tool uses, until its own sign in has run. An
 // account in a folder of its own signs in there.
 const proof = process.env.FAKE_LOGIN && join(process.env[{ claude: 'CLAUDE_CONFIG_DIR', grok: 'GROK_HOME' }[name] ?? 'CODEX_HOME'] ?? process.env.FAKE_LOGIN, `${name}-signed-in`)
